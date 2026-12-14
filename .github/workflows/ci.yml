@@ -297,3 +297,14 @@ jobs:
           path: dist/AgroRadar-Expert/
           if-no-files-found: error
           retention-days: 30
+      - name: Build standalone x64 ZIP and exercise START.cmd and DEMO.cmd
+        run: |
+          python packaging/build_windows_zip.py --use-dist
+          python backend/tests/smoke_windows_zip.py
+      - name: Upload Windows field management ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: AgroRadar-5-Windows-x64
+          path: dist/AgroRadar-5-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30

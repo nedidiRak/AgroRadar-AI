@@ -24,14 +24,14 @@ def sample_fields(count: int):
                    observations=[])
 
 
-def generate(root: Path, count: int) -> dict[str, str]:
+def generate(root: Path, count: int, *, serve: bool = False) -> dict[str, str]:
     # Only the standalone process calls this function. Do not silently reuse a
     # configured deployment, its API keys, administrator password or existing path.
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
     os.environ.update(AGRORADAR_DATA_DIR=str(root), AGRORADAR_AUTO_MONITOR="0",
                       AGRORADAR_ADMIN_PASSWORD="", OPENWEATHER_API_KEY="", DEEPSEEK_API_KEY="",
                       VITE_YANDEX_MAPS_API_KEY="", AGRORADAR_WATER_CONTEXT="0",
-                      AGRORADAR_WIFI_DEMO="1", AGRORADAR_EXPERT_PORTABLE="1",
+                      AGRORADAR_WIFI_DEMO="1" if serve else "0", AGRORADAR_EXPERT_PORTABLE="1",
                       AGRORADAR_SECURE_COOKIES="0", AGRORADAR_WIFI_IPS="",
                       AGRORADAR_FRONTEND_DIST=str(Path(__file__).resolve().parents[1]/"frontend"/"dist"))
     from app import auth, main, monitoring
@@ -110,7 +110,7 @@ def main():
     args = parser.parse_args()
     root = args.directory.resolve()
     try:
-        logins = generate(root,500 if args.scale_test else 20)
+        logins = generate(root, 500 if args.scale_test else 20, serve=args.serve)
     except FileExistsError:
         parser.error("Каталог уже существует. Укажите другой путь для новой демонстрации.")
     print("ДЕМО · Все данные синтетические. Локальная папка",root)

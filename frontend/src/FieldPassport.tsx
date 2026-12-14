@@ -311,4 +311,3 @@ export default function FieldPassport({fields, activeId, onPick, onMap, onRefres
       !catalog.status && <p className="fp-note">Полей пока нет. Создайте участок в разделе «Карта и поля».</p>}
   </section>
 }
-

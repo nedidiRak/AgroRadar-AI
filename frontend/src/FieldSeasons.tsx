@@ -151,4 +151,3 @@ export default function FieldSeasons({field, seasons, history, onChange}: Props)
     </>}
   </>
 }
-

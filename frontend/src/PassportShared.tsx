@@ -138,4 +138,3 @@ export function Facts({items}: {items: [string, ReactNode][]}) {
   return <dl className="fp-facts">{items.map(([label, value]) =>
     <div key={label}><dt>{label}</dt><dd>{value == null || value === '' ? '—' : value}</dd></div>)}</dl>
 }
-

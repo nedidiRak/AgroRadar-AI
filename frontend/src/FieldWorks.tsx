@@ -109,4 +109,3 @@ export default function FieldWorks({field, seasons}: Props) {
     </div>}
   </>
 }
-
