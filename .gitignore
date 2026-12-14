@@ -41,3 +41,8 @@ backend/data/viewer_accounts.json
 backend/data/*.sqlite3-*
 backend/data/backups/
 backend/data/*.bak
+
+# Local v5 data including inspection photos, backups, demo credentials and archives
+backend/data/
+backend/demo-data*/
+browser-failure-*.png

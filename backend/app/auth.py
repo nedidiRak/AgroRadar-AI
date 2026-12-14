@@ -1,7 +1,7 @@
-"""Local-first authentication with administrator and read-only AI viewers.
+"""Local accounts and role-based permissions.
 
 Admin access retains the existing backend/data/admin_access.txt password.
-Viewer passwords are salted PBKDF2 hashes in a local, Git-ignored JSON file.
+Staff passwords use the existing salted PBKDF2 store. Missing roles mean viewer.
 All sessions are HttpOnly cookies, with CSRF checks on state-changing requests.
 For public deployment: HTTPS, secure cookies, persistent session storage, audit
 logs and a database with multi-process transaction guarantees are required.
@@ -19,6 +19,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -37,6 +38,7 @@ _LOCK = threading.RLock()
 _SESSIONS: dict[str, tuple[float, str, str, str]] = {}
 _FAILED_LOGINS: dict[str, list[float]] = {}
 router = APIRouter(prefix="/api/auth", tags=["Авторизация и роли"])
+StaffRole = Literal["viewer", "agronomist", "manager"]
 
 
 class LoginRequest(BaseModel):
@@ -48,6 +50,11 @@ class LoginRequest(BaseModel):
 class ViewerCreate(BaseModel):
     username: str = Field(min_length=3, max_length=32)
     password: str = Field(min_length=10, max_length=128)
+    role: StaffRole = "viewer"
+
+
+class UserRoleUpdate(BaseModel):
+    role: StaffRole
 
 
 class ViewerPasswordUpdate(BaseModel):
@@ -90,7 +97,23 @@ def _read_viewers() -> dict[str, dict]:
     users = data.get("users") if isinstance(data, dict) else None
     if not isinstance(users, dict) or not all(isinstance(v, dict) for v in users.values()):
         raise HTTPException(500, "Неверный формат хранилища пользователей.")
+    ids = set()
+    for user in users.values():
+        key = user.get("id")
+        if (not isinstance(key, str) or not key or key == "admin" or key in ids
+                or user.get("role", "viewer") not in ("viewer", "agronomist", "manager")):
+            raise HTTPException(500, "Повреждён идентификатор или роль пользователя.")
+        ids.add(key)
     return users
+
+
+def agronomist_name(account_id: str) -> str:
+    """Resolve assignments by immutable account id, never by display name."""
+    with _LOCK:
+        for username, record in _read_viewers().items():
+            if record["id"] == account_id and record.get("role") == "agronomist":
+                return username
+    raise HTTPException(422, "Выбери действующую учётную запись агронома.")
 
 
 def _save_viewers(users: dict[str, dict]) -> None:
@@ -174,8 +197,13 @@ def session_principal(session: tuple[str, str]) -> dict | None:
         if not record:
             return None
         username = record[2]
-        return {"username": username, "role": "admin" if username == "admin" else "viewer",
-                "account_id": record[3]}
+        role = "admin"
+        if username != "admin":
+            user = _read_viewers().get(username)
+            if not user or user["id"] != record[3]:
+                return None
+            role = user.get("role", "viewer")
+        return {"username": username, "role": role, "account_id": record[3]}
 
 
 def _check_login_limit(client_ip: str) -> None:
@@ -194,6 +222,7 @@ def auth_status(request: Request):
     principal = session_principal(session) if session else None
     return {"authenticated": principal is not None, "csrf_token": session[1] if principal else None,
             "username": principal["username"] if principal else None,
+            "account_id": principal["account_id"] if principal else None,
             "role": principal["role"] if principal else None,
             "session_hours": SESSION_SECONDS // 3600}
 
@@ -206,7 +235,7 @@ def login(payload: LoginRequest, request: Request, response: Response):
     if wifi_demo_mode() and username == "admin" and not local_client(request):
         # Never transmit the long-term administrator password over LAN HTTP.
         raise HTTPException(403, "Администратор может входить только с ноутбука. "
-                                  "Для телефонов используй учётные записи наблюдателей.")
+                                  "Для телефона используй личную учётную запись сотрудника.")
     account_id = "admin"
     if username == "admin":
         expected = hashlib.sha256(admin_password().encode("utf-8")).digest()
@@ -216,13 +245,18 @@ def login(payload: LoginRequest, request: Request, response: Response):
         with _LOCK:
             record = _read_viewers().get(username)
         valid = _verify_viewer(payload.password, record) if record else False
-        if valid:
-            account_id = record["id"]
     if not valid:
         with _LOCK:
             _FAILED_LOGINS.setdefault(ip, []).append(time.monotonic())
         raise HTTPException(401, "Неверный логин или пароль.")
     with _LOCK:
+        role = "admin"
+        if username != "admin":
+            # A password or role may have changed during the PBKDF2 calculation.
+            if not record or _read_viewers().get(username) != record:
+                raise HTTPException(401, "Учётная запись изменена. Повтори вход.")
+            account_id = record["id"]
+            role = record.get("role", "viewer")
         _FAILED_LOGINS.pop(ip, None)
         token, csrf_token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         _SESSIONS[token] = (time.monotonic() + SESSION_SECONDS, csrf_token, username, account_id)
@@ -230,7 +264,7 @@ def login(payload: LoginRequest, request: Request, response: Response):
                         httponly=True, secure=os.getenv("AGRORADAR_SECURE_COOKIES", "") == "1",
                         samesite="strict", path="/api")
     return {"authenticated": True, "csrf_token": csrf_token,
-            "username": username, "role": "admin" if username == "admin" else "viewer"}
+            "username": username, "account_id": account_id, "role": role}
 
 
 @router.post("/logout")
@@ -248,7 +282,8 @@ def list_users():
     with _LOCK:
         viewers = _read_viewers()
         return {"users": [
-            {"username": name, "role": "viewer", "created_at": details.get("created_at")}
+            {"username": name, "role": details.get("role", "viewer"), "account_id": details["id"],
+             "created_at": details.get("created_at")}
             for name, details in sorted(viewers.items())
         ]}
 
@@ -262,18 +297,32 @@ def create_user(payload: ViewerCreate):
             raise HTTPException(409, "Пользователь с таким логином уже существует.")
         if len(viewers) >= 100:
             raise HTTPException(422, "Достигнут лимит 100 пользователей.")
-        record = {"id": uuid.uuid4().hex, "created_at": datetime.now(timezone.utc).isoformat(),
+        record = {"id": uuid.uuid4().hex, "role": payload.role,
+                  "created_at": datetime.now(timezone.utc).isoformat(),
                   **_new_verifier(payload.password)}
         viewers[username] = record
         _save_viewers(viewers)
-        return {"created": True, "user": {"username": username, "role": "viewer",
-                "created_at": record["created_at"]}}
+        return {"created": True, "user": {"username": username, "role": payload.role,
+                "account_id": record["id"], "created_at": record["created_at"]}}
 
 
 def _revoke_user_sessions(username: str) -> None:
     for token, record in list(_SESSIONS.items()):
         if record[2] == username:
             _SESSIONS.pop(token, None)
+
+
+@router.put("/users/{username}/role")
+def update_user_role(username: str, payload: UserRoleUpdate):
+    username = _username(username)
+    with _LOCK:
+        users = _read_viewers()
+        if username not in users:
+            raise HTTPException(404, "Пользователь не найден.")
+        users[username]["role"] = payload.role
+        _save_viewers(users)
+        _revoke_user_sessions(username)
+    return {"updated": True, "username": username, "role": payload.role, "sessions_revoked": True}
 
 
 @router.put("/users/{username}/password")
@@ -302,8 +351,34 @@ def delete_user(username: str):
     return {"deleted": True, "username": username, "sessions_revoked": True}
 
 
+_STAFF_WRITES = {
+    ("POST", "/api/ai/chat"), ("POST", "/api/auth/logout"),
+    ("PUT", "/api/me/layouts"), ("PUT", "/api/me/onboarding"),
+}
+_AGRONOMIST_WRITES = (
+    ("POST", r"/api/fields/[0-9]+/observations"),
+    ("PUT", r"/api/fields/[0-9]+/seasons/[0-9]+"),
+    ("PUT", r"/api/operations/tasks/[0-9]+"),
+    ("POST", r"/api/inspections"),
+    ("PUT", r"/api/inspections/[0-9]+"),
+    ("POST", r"/api/inspections/[0-9]+/photos"),
+    ("DELETE", r"/api/inspections/[0-9]+/photos/[0-9]+"),
+    ("POST", r"/api/works"),
+)
+
+
+def _can_write(role: str, method: str, path: str) -> bool:
+    if role == "admin" or (method, path) in _STAFF_WRITES:
+        return True
+    # Resource ownership and allowed attributes are additionally enforced in the routes.
+    return role == "agronomist" and any(
+        method == verb and re.fullmatch(pattern, path)
+        for verb, pattern in _AGRONOMIST_WRITES
+    )
+
+
 async def auth_guard(request: Request, call_next):
-    """Server-enforced RBAC: viewer writes are restricted to chat, logout and their own UI settings."""
+    """Enforce server-side roles and CSRF before dispatching mutations."""
     path = request.url.path
     protected = (path.startswith("/api/") and path not in (
         "/api/health", "/api/auth/login", "/api/auth/status",
@@ -319,7 +394,10 @@ async def auth_guard(request: Request, call_next):
             return JSONResponse(status_code=403,
                                 content={"detail": "Административный доступ разрешён только на ноутбуке."},
                                 headers={"Cache-Control": "no-store"})
-        if (path.startswith("/api/auth/users") or path.startswith("/api/admin/") or path == "/api/operations/activity" or path in ("/docs", "/redoc", "/openapi.json")) and role != "admin":
+        admin_only = (path.startswith(("/api/auth/users", "/api/admin/"))
+                      or re.fullmatch(r"/api/fields/[^/]+/activity", path)
+                      or path in ("/api/operations/activity", "/docs", "/redoc", "/openapi.json"))
+        if admin_only and role != "admin":
             return JSONResponse(status_code=403, content={"detail": "Доступ только для администратора."},
                                 headers={"Cache-Control": "no-store"})
         if request.method.upper() not in ("GET", "HEAD", "OPTIONS"):
@@ -328,12 +406,9 @@ async def auth_guard(request: Request, call_next):
                 return JSONResponse(status_code=403,
                     content={"detail": "Неверный CSRF-токен. Обнови страницу и войди снова."},
                     headers={"Cache-Control": "no-store"})
-            if role == "viewer" and not (
-                (request.method.upper() == "POST" and path in ("/api/ai/chat", "/api/auth/logout"))
-                or (request.method.upper() == "PUT" and path in ("/api/me/layouts", "/api/me/onboarding"))
-            ):
+            if not _can_write(role, request.method.upper(), path):
                 return JSONResponse(status_code=403,
-                    content={"detail": "Роль «Наблюдатель»: разрешены просмотр и диалог с ИИ, изменение данных запрещено."},
+                    content={"detail": "Недостаточно прав для этого действия."},
                     headers={"Cache-Control": "no-store"})
         request.state.agro_user = principal
     response = await call_next(request)

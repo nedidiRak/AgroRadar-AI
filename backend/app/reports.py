@@ -5,13 +5,12 @@ Windows and mobile, with UTF-8 Cyrillic and no server-side font dependency.
 """
 from __future__ import annotations
 
-import asyncio
 import csv
 import html
 import io
 import sqlite3
 from datetime import datetime, timezone
-from typing import Awaitable, Callable
+from typing import Callable
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse, Response
@@ -19,6 +18,11 @@ from fastapi.responses import HTMLResponse, Response
 from .monitoring import field_history
 
 PLACEHOLDER = "Нет данных"
+
+
+def _state(field: dict) -> str:
+    return {"demo": "Демонстрация", "stale": "Прогноз устарел", "fresh": "Актуальный",
+            "unavailable": "Нет прогноза"}[field["forecast_state"]]
 
 
 def _h(value) -> str:
@@ -47,13 +51,13 @@ def _csv_response(rows: list[list], filename: str) -> Response:
 
 
 def report_router(find_field: Callable[[int], dict],
-                  compose: Callable[[dict], Awaitable[dict]],
+                  weather_overview: Callable[[list[dict]], list[dict]],
                   effective_fields: Callable[[], list[dict]]) -> APIRouter:
     router = APIRouter(prefix="/api/reports", tags=["Отчёты и экспорт"])
 
     @router.get("/field/{field_id}.csv")
-    async def field_csv(field_id: int):
-        details = await compose(find_field(field_id))
+    def field_csv(field_id: int):
+        details = weather_overview([find_field(field_id)])[0]
         analysis = details["risk_analysis"]
         rows = [
             ["AgroRadar AI / отчёт по полю", details["name"]],
@@ -66,6 +70,8 @@ def report_router(find_field: Callable[[int], dict],
             ["Гектары", details["area_ha"]],
             ["Источник погоды", details["weather"]["source"]],
             ["Источник прогноза", details["forecast"]["source"]],
+            ["Состояние", _state(details)],
+            ["Получен (UTC)", details["forecast_updated_at"]],
             ["Общий риск", details["risk"]["label"]],
             ["Полнота оценки", f'{analysis["known_count"]}/4'],
             [],
@@ -80,14 +86,14 @@ def report_router(find_field: Callable[[int], dict],
         return _csv_response(rows, f"agroradar-field-{field_id}.csv")
 
     @router.get("/overview.csv")
-    async def overview_csv():
-        # Use a single backend computation; never claim that demo data are LIVE.
-        fields = await asyncio.gather(*(compose(field) for field in effective_fields()))
+    def overview_csv():
+        fields = weather_overview(effective_fields())
         rows = [
             ["Поле", "Культура", "Га", "Уровень", "Основание",
              "Источник погоды", "Источник прогноза", "Мин. температура, C",
-             "Оценено факторов", "Всего факторов"],
+             "Оценено факторов", "Всего факторов", "Состояние", "Прогноз получен (UTC)", "Отчёт создан (UTC)"],
         ]
+        generated = datetime.now(timezone.utc).isoformat(timespec="seconds")
         for field in fields:
             analysis = field["risk_analysis"]
             rows.append([
@@ -95,13 +101,24 @@ def report_router(find_field: Callable[[int], dict],
                 field["risk"]["label"], field["risk"]["reason"],
                 field["weather"]["source"], field["forecast"]["source"],
                 field["forecast"]["min_temperature_next_24h_c"],
-                analysis["known_count"], 4,
+                analysis["known_count"], 4, _state(field), field["forecast_updated_at"], generated,
             ])
         return _csv_response(rows, "agroradar-overview.csv")
 
     @router.get("/field/{field_id}", response_class=HTMLResponse)
-    async def field_print(field_id: int):
-        field = await compose(find_field(field_id))
+    def field_print(field_id: int):
+        try:
+            field = weather_overview([find_field(field_id)])[0]
+        except sqlite3.DatabaseError:
+            # The register is now authoritative; never invent replacement values.
+            return HTMLResponse(
+                '<!doctype html><html lang="ru"><meta charset="utf-8">'
+                '<title>AgroRadar AI — отчёт недоступен</title>'
+                '<h1>AgroRadar AI · отчёт недоступен</h1>'
+                '<p>История ещё не накоплена или недоступна. Не удалось прочитать базу полей.</p>'
+                '<p>Администратору следует проверить базу и восстановить резервную копию.</p></html>',
+                headers={"Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'"},
+            )
         analysis = field["risk_analysis"]
         actions = analysis.get("priority_actions", [])
         quality = analysis.get("data_quality", {})
@@ -164,7 +181,8 @@ h2,table,li{{break-inside:avoid}}@page{{size:A4;margin:12mm}}}}
 </section>
 <h2>Источник и полнота данных</h2>
 <p><strong>Погода:</strong> {_h(field["weather"]["source"])}.
-<strong>Прогноз:</strong> {_h(field["forecast"]["source"])}.
+<strong>Прогноз:</strong> {_h(field["forecast"]["source"])} · {_h(_state(field))}.
+<strong>Получен (UTC):</strong> {_h(field["forecast_updated_at"])}.
 <strong>Факторы:</strong> {_h(analysis["known_count"])}/4.
 <strong>Точек прогноза:</strong> {_h(quality.get("forecast_points"))}.</p>
 <div class="notice">Демо и модельный прогноз — не прямые измерения на поле.

@@ -1,7 +1,7 @@
 """Persistent field risk history, operational alerts and auditable changes.
 
-SQLite is an additive local sidecar. Existing fields.json, saved polygons, login
-passwords and the user's API configuration are NEVER migrated or replaced here.
+The versioned field store and operational history share one SQLite database.
+Authentication and API credentials stay outside it.
 Demo weather is historical demonstration data, never a real operational alert.
 """
 from __future__ import annotations
@@ -18,6 +18,8 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from typing import Literal
+
+from . import weather_store
 
 DATA_DIR = Path(os.getenv('AGRORADAR_DATA_DIR', str(Path(__file__).resolve().parents[1] / 'data')))
 DATABASE_FILE = DATA_DIR / 'monitoring.sqlite3'
@@ -38,7 +40,35 @@ def connection():
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("PRAGMA foreign_keys=ON")
+        from .field_store import ensure_fields
+        ensure_fields(conn)
         conn.executescript("""
+            CREATE TABLE IF NOT EXISTS weather_requests (sent_at REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS idx_weather_requests ON weather_requests(sent_at);
+            CREATE TABLE IF NOT EXISTS weather_failures (
+                field_id INTEGER PRIMARY KEY REFERENCES fields(id),
+                failed_at TEXT NOT NULL, detail TEXT NOT NULL,
+                lat REAL NOT NULL, lon REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS weather_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                field_id INTEGER NOT NULL REFERENCES fields(id) ON DELETE RESTRICT,
+                received_at TEXT NOT NULL,
+                period_from TEXT NOT NULL,
+                period_to TEXT NOT NULL CHECK(period_to >= period_from),
+                source TEXT NOT NULL CHECK(source = 'openweather_forecast_3h'),
+                rules_version TEXT NOT NULL,
+                lat REAL NOT NULL,
+                lon REAL NOT NULL,
+                weather_json TEXT NOT NULL,
+                forecast_json TEXT NOT NULL,
+                risk_json TEXT NOT NULL,
+                UNIQUE (field_id, received_at)
+            );
+            CREATE INDEX IF NOT EXISTS idx_weather_received ON weather_snapshots(received_at);
+            CREATE TRIGGER IF NOT EXISTS weather_snapshots_immutable
+                BEFORE UPDATE ON weather_snapshots
+                BEGIN SELECT RAISE(ABORT, 'Forecast snapshots are immutable'); END;
             CREATE TABLE IF NOT EXISTS snapshots (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 field_id INTEGER NOT NULL,
@@ -127,8 +157,8 @@ def _compact_field(field: dict) -> dict:
 def capture_dashboard(fields: list[dict]) -> dict:
     """Capture idempotent snapshots and update actionable LIVE alerts.
 
-    Called after a successful dashboard response. Demo/simulation are stored with
-    explicit provenance but DO NOT create operational alerts.
+    Live data are captured on acquisition. Dashboard reads never re-stamp them.
+    Explicitly tagged synthetic weather never creates operational alerts.
     """
     from hashlib import sha256
 
@@ -138,6 +168,11 @@ def capture_dashboard(fields: list[dict]) -> dict:
     with _LOCK:
         with connection() as conn:
             for field in fields:
+                if field.get("forecast_state") in ("unavailable", "stale"):
+                    continue
+                if field.get("forecast_state") == "fresh":
+                    if not weather_store.archive_sample(conn, field):
+                        continue
                 item = _compact_field(field)
                 signature = sha256(json.dumps(item, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
                 previous = conn.execute(
@@ -167,6 +202,7 @@ def capture_dashboard(fields: list[dict]) -> dict:
                 if (item["source"] == "openweather_forecast_3h"
                         and five_day.get("source") == "openweather_forecast_3h"
                         and any(day.get("sample_count", 0) for day in five_day.get("days", []))):
+                    received = field.get("forecast_updated_at") or now
                     conn.execute(
                         """INSERT INTO forecast_archives
                         (field_id,archived_day,recorded_at,source,current_temperature_c,forecast_json)
@@ -175,15 +211,16 @@ def capture_dashboard(fields: list[dict]) -> dict:
                             recorded_at=excluded.recorded_at,
                             source=excluded.source,
                             current_temperature_c=excluded.current_temperature_c,
-                            forecast_json=excluded.forecast_json""",
-                        (field["id"], now[:10], now, item["source"],
+                            forecast_json=excluded.forecast_json
+                        WHERE excluded.recorded_at > forecast_archives.recorded_at""",
+                        (field["id"], received[:10], received, item["source"],
                          item["current_temperature_c"],
                          json.dumps(five_day, ensure_ascii=False, allow_nan=False)),
                     )
                     conn.execute(
                         """DELETE FROM forecast_archives
-                           WHERE field_id=? AND archived_day < date('now', '-45 days')""",
-                        (field["id"],),
+                           WHERE archived_day < date('now', ?)""",
+                        (f"-{min(45, weather_store.retention_days())} days",),
                     )
                 if item["source"] not in ("openweather_forecast_3h",):
                     continue
@@ -274,7 +311,7 @@ def field_history(field_id: int, limit: int = 60):
                 (field_id, limit),
             ).fetchall()
     return {"field_id": field_id, "snapshots": list(reversed([_row(row) for row in rows])),
-            "notice": "История сохраняется при открытии сводки; данные demo помечены как демонстрационные."}
+            "notice": "История пополняется при получении прогноза. Данные demo демонстрационные."}
 
 
 @router.get("/fields/{field_id}/forecast-archive")
@@ -304,31 +341,48 @@ def field_forecast_archive(field_id: int, limit: int = 14):
         ],
         "notice": (
             "Это сохранённые в дни обращения прогнозы OpenWeather, а не фактическая "
-            "погода за прошлые дни. Хранятся до 45 дней; старые дни до включения "
-            "функции восстановить из этого архива нельзя."
+            f"погода за прошлые дни. Хранится последний прогноз за сутки до "
+            f"{min(45, weather_store.retention_days())} дн. Все снимки доступны в исследовательском архиве."
         ),
     }
 
 
+@router.get("/fields/{field_id}/weather-snapshots")
+def weather_snapshots(field_id: int, limit: int = 20, before_id: int | None = None):
+    """Page through original forecast runs for a single field."""
+    if field_id <= 0 or not 1 <= limit <= 100 or (before_id is not None and before_id <= 0):
+        raise HTTPException(422, "Проверьте поле, номер снимка и лимит выдачи (1–100).")
+    with connection() as conn:
+        rows = conn.execute(
+            """SELECT * FROM weather_snapshots WHERE field_id=?
+               AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT ?""",
+            (field_id, before_id, before_id, limit),
+        ).fetchall()
+    entries = []
+    for row in rows:
+        item = dict(row)
+        for key in ("weather", "forecast", "risk"):
+            item[key] = json.loads(item.pop(key + "_json"))
+        entries.append(item)
+    return {"field_id": field_id, "entries": entries,
+            "retention_days": weather_store.retention_days(),
+            "notice": "Снимки прогнозов OpenWeather. Фактические обследования хранятся отдельно."}
+
+
 @router.get("/alerts")
-def list_alerts(status: Literal["open", "acknowledged", "resolved", "all"] = "all", limit: int = 100):
+def list_alerts(status: Literal["open", "acknowledged", "resolved", "all"] = "all",
+                limit: int = 100, field_id: int | None = None):
     if not 1 <= limit <= 300:
         raise HTTPException(422, "Лимит от 1 до 300.")
-    with _LOCK:
-        with connection() as conn:
-            if status == "all":
-                rows = conn.execute(
-                    """SELECT * FROM alerts ORDER BY
-                    CASE status WHEN 'open' THEN 0 WHEN 'acknowledged' THEN 1 ELSE 2 END,
-                    CASE severity WHEN 'high' THEN 0 ELSE 1 END, id DESC LIMIT ?""",
-                    (limit,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    """SELECT * FROM alerts WHERE status=?
-                    ORDER BY CASE severity WHEN 'high' THEN 0 ELSE 1 END, id DESC LIMIT ?""",
-                    (status, limit),
-                ).fetchall()
+    if field_id is not None and field_id <= 0:
+        raise HTTPException(422, "Некорректный номер поля.")
+    with _LOCK, connection() as conn:
+        rows = conn.execute(
+            """SELECT * FROM alerts WHERE (?='all' OR status=?) AND (? IS NULL OR field_id=?)
+               ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'acknowledged' THEN 1 ELSE 2 END,
+               CASE severity WHEN 'high' THEN 0 ELSE 1 END, id DESC LIMIT ?""",
+            (status, status, field_id, field_id, limit),
+        ).fetchall()
     return {"alerts": [_row(row) for row in rows], "status": status,
             "note": "Оповещения создаются только по живому прогнозу OpenWeather, не по демо."}
 
