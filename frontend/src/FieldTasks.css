@@ -24,3 +24,36 @@
 .agr-tasks-ok{background:#234a31;color:#bbf0cb}.agr-tasks-empty{color:#a4c5ae;font-size:calc(12px * var(--agr-font-scale,1));padding:16px}
 @media(max-width:820px){.agr-tasks-list{grid-template-columns:1fr}}
 @media(max-width:530px){.agr-tasks{padding:12px}.agr-tasks-form{grid-template-columns:1fr}.agr-tasks-summary label{margin-left:0}}
+.agr-tasks,.agr-tasks-head>div,.agr-tasks-list,.agr-tasks-actions,.agr-task-controls{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.agr-tasks-actions{flex-wrap:wrap}
+.agr-tasks-summary{gap:7px}
+.agr-tasks-summary button,.agr-task-controls select{font:inherit;color:inherit;background:inherit;border:1px solid color-mix(in srgb,currentColor 38%, transparent);border-radius:9px;padding:8px;min-height:38px;max-width:100%}
+.agr-task-controls select{font-size:calc(13px * var(--agr-font-scale,1));width:100%;min-width:0}
+.agr-task-controls option{background:Canvas;color:CanvasText}
+.agr-tasks-summary button[aria-pressed=true]{background:color-mix(in srgb,currentColor 15%,transparent);font-weight:700}
+.agr-task-controls .agr-task-cancel{background:transparent;border-color:transparent;padding-inline:0;text-decoration:underline}
+.agr-task-overdue{color:#ffb19b}
+.agr-task-history{margin-top:12px;font-size:calc(12px * var(--agr-font-scale,1));line-height:1.55}
+.agr-task-history summary{cursor:pointer;padding:7px 0}
+.agr-task-history ol{padding-left:18px;margin:0}
+.agr-task-history li{margin-block:10px}
+.agr-task-history time{opacity:.8}
+.agr-task-controls button,.agr-tasks-form button{white-space:normal;max-width:100%}
+@media(max-width:680px){
+  .agr-tasks-head p{display:none}
+  .agr-tasks-head{align-items:center}
+  .agr-tasks-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .agr-tasks-summary button{padding-inline:3px;white-space:normal;overflow-wrap:anywhere}
+  .agr-tasks button,.agr-task-controls select,.agr-task-history summary{min-height:44px}
+  .agr-task-controls button{align-self:stretch}
+  .agr-tasks-form input,.agr-tasks-form select,.agr-tasks-form textarea,.agr-task-controls textarea{font-size:calc(16px * var(--agr-font-scale,1))}
+  .agr-task small,.agr-task p,.agr-task-head strong,.agr-tasks button,.agr-tasks-form label,.agr-task-history{font-size:calc(14px * var(--agr-font-scale,1))}
+}
+
+.agr-tasks-form [type=date]{color-scheme:dark}
+.agr-task:only-child{grid-column:1/-1}
+@media(min-width:821px){
+  .agr-task:only-child .agr-task-controls{flex-direction:row;align-items:center;flex-wrap:wrap}
+  .agr-task:only-child .agr-task-controls select{width:auto;min-width:0}
+  .agr-task:only-child .agr-task-controls textarea{flex:1 1 270px}
+}

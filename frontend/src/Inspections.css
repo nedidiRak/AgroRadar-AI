@@ -1,0 +1,136 @@
+/* One set of touch controls for the agronomist's desk and the field passport. */
+.inspect-root {
+  color: inherit;
+  font-size: calc(15px * var(--agr-font-scale,1));
+  line-height: 1.5;
+  scroll-margin-top: 20px;
+  overflow-wrap: anywhere;
+  color-scheme: dark;
+}
+.inspect-root, .inspect-root * { min-width: 0 }
+.inspect-stack { display: flex; flex-direction: column; gap: 14px }
+.inspect-row, .inspect-root h2, .inspect-indicator {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.inspect-between { justify-content: space-between }
+.inspect-row > div { max-width: 100% }
+.inspect-root svg { flex: none; color: var(--agr-accent) }
+.inspect-root h2, .inspect-root h3, .inspect-root p, .inspect-root figure, .inspect-root dd { margin: 0 }
+.inspect-root h2 { font-size: calc(21px * var(--agr-font-scale,1)); line-height: 1.25 }
+.inspect-root h3 { font-size: calc(17px * var(--agr-font-scale,1)) }
+.inspect-root small, .inspect-root dt, .inspect-root figcaption {
+  display: block;
+  color: var(--agr-muted);
+  font-size: calc(13px * var(--agr-font-scale,1));
+}
+.inspect-card, .inspect-subpanel {
+  background: var(--agr-panel);
+  border: 1px solid var(--agr-border);
+  padding: clamp(14px, 2vw, 22px);
+  border-radius: 16px;
+}
+.inspect-subpanel { padding: 12px; background: var(--agr-panel2); border-radius: 11px }
+.inspect-root .inspect-comment { white-space: pre-wrap }
+.inspect-root .inspect-success, .inspect-root .inspect-error { padding: 12px; border-radius: 10px }
+.inspect-root .inspect-success { color: var(--agr-accent); background: var(--agr-panel2) }
+.inspect-root .inspect-error { color: #ffcdbe; background: #482b25 }
+.inspect-root .inspect-message, .inspect-root .inspect-success { flex-wrap: nowrap; align-items: flex-start }
+.inspect-root .inspect-alert { color: #ffd58a }
+.inspect-root .inspect-indicator {
+  min-height: 24px;
+  color: var(--agr-accent);
+  font-size: calc(13px * var(--agr-font-scale,1));
+}
+.inspect-root .inspect-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: flex-start;
+  color: inherit;
+  border: 1px solid var(--agr-border);
+  background: var(--agr-bg);
+  min-height: 45px;
+  min-width: 45px;
+  max-width: 100%;
+  border-radius: 10px;
+  font: inherit;
+  font-weight: 600;
+  font-size: calc(14px * var(--agr-font-scale,1));
+  text-decoration: none;
+  padding: 9px 13px;
+  white-space: normal;
+  gap: 9px;
+  cursor: pointer;
+}
+.inspect-root .inspect-row > .inspect-btn { align-self: center }
+.inspect-root .inspect-primary {
+  background: var(--agr-accent);
+  border-color: var(--agr-accent);
+  color: var(--agr-bg);
+}
+.inspect-root .inspect-primary svg { color: inherit }
+.inspect-root .inspect-btn:hover:enabled, .inspect-root a.inspect-btn:hover {
+  border-color: var(--agr-accent);
+  filter: brightness(1.09);
+}
+.inspect-root :focus-visible { outline: 2px solid var(--agr-accent); outline-offset: 3px }
+.inspect-root fieldset { border: 0; padding: 0; margin: 0 }
+.inspect-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,245px),1fr));
+  gap: 14px;
+}
+.inspect-root dl.inspect-grid { margin-bottom: 0 }
+.inspect-root label {
+  color: inherit;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  font-size: calc(14px * var(--agr-font-scale,1));
+}
+.inspect-root label.inspect-check {
+  flex-direction: row;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+  gap: 10px;
+}
+.inspect-root label input:not([type="checkbox"]), .inspect-root label textarea, .inspect-root label select {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-height: 46px;
+  background: var(--agr-bg);
+  border: 1px solid var(--agr-border);
+  border-radius: 9px;
+  padding: 10px;
+  color: inherit;
+  font-family: inherit;
+  font-size: calc(16px * var(--agr-font-scale,1));
+}
+.inspect-root input::placeholder, .inspect-root textarea::placeholder { color: var(--agr-muted); opacity: 1 }
+.inspect-root textarea { resize: vertical }
+.inspect-root input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--agr-accent); flex: none }
+.inspect-root input[hidden] { display: none }
+.inspect-root summary { cursor: pointer; color: var(--agr-accent); line-height: 1.4; padding: 10px 0 }
+.inspect-root details > p { color: var(--agr-muted); margin: 0 0 12px }
+.inspect-photos:empty { display: none }
+.inspect-photos { grid-template-columns: repeat(auto-fill,minmax(min(100%,220px),1fr)) }
+.inspect-photos img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: var(--agr-bg); border-radius: 10px }
+.inspect-photos figcaption { margin: 8px 0 }
+@media (max-width: 650px) {
+  .inspect-root .inspect-filters { grid-template-columns: 1fr 1fr }
+  .inspect-filters > label:first-child { grid-column: 1 / -1 }
+  .inspect-root .inspect-primary, .inspect-root form > .inspect-row .inspect-btn { width: 100% }
+  .inspect-root .inspect-filters input[type="date"] { padding-inline: 5px }
+  .inspect-root .agr-tasks button { min-height: 44px }
+  .inspect-root .agr-tasks { min-width: 0 }
+  .inspect-root .agr-task { overflow-wrap: anywhere }
+}
+@media (max-width: 400px) {
+  .inspect-root .inspect-filters { grid-template-columns: 1fr }
+}

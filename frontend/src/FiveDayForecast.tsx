@@ -131,8 +131,8 @@ export default function FiveDayForecast({
     {current && <p className="agr-five-day__disclaimer">{current.notice}</p>}
     <p className="agr-five-day__hint">
       {archive.length
-        ? `Архив: ${archive.length} дневных снимков. При открытии сводки последний живой прогноз за день обновляется.`
-        : 'Архив пока пуст. Живые прогнозы OpenWeather начнут сохраняться при открытии сводки; прошлые дни задним числом не восстанавливаются.'}
+        ? `Архив: ${archive.length} дневных снимков. За каждые сутки показан последний полученный прогноз.`
+        : 'Архив пока пуст. Первый снимок появится после успешного обновления из OpenWeather.'}
       {' '}Срок хранения — до 45 дней.
     </p>
   </section>

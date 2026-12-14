@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { KeyRound, Leaf, LockKeyhole } from 'lucide-react'
-import { setCsrfToken, setCurrentUser } from './authClient'
+import { setCsrfToken, setCurrentUser, type Role } from './authClient'
 import './AuthGate.css'
 
-type Status = { authenticated: boolean; csrf_token: string | null; username: string | null; role: 'admin' | 'viewer' | null }
+type Status = { authenticated: boolean; csrf_token: string | null; username: string | null; role: Role | null; account_id: string | null }
 
 export default function AuthGate({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<'loading' | 'login' | 'ready'>('loading')
@@ -24,7 +24,7 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
       .then(data => {
         if (!active) return
         setCsrfToken(data.csrf_token)
-        setCurrentUser(data.username, data.role)
+        setCurrentUser(data.username, data.role, data.account_id)
         setState(data.authenticated ? 'ready' : 'login')
       })
       .catch(err => { if (active) { setError(err instanceof Error ? err.message : 'Ошибка соединения'); setState('login') } })
@@ -47,7 +47,7 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
       const result = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'Ошибка входа.')
       setCsrfToken(result.csrf_token)
-      setCurrentUser(result.username, result.role)
+      setCurrentUser(result.username, result.role, result.account_id)
       setPassword('')
       setState('ready')
     } catch (err) { setError(err instanceof Error ? err.message : 'Не удалось войти') }
@@ -59,11 +59,11 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
     <form className="agro-login-card" onSubmit={submit}>
       <div className="agro-login-mark"><Leaf size={28}/></div>
       <div className="agro-login-overline">AGRO RADAR AI · ДОСТУП К ДАННЫМ</div>
-      <h1>Вход администратора</h1>
+      <h1>Вход в систему</h1>
       <p>Данные полей, прогнозы и ИИ-агроном доступны только после входа.</p>
       {state === 'loading' ? <div className="agro-login-wait">Проверяем сессию…</div> : <>
         <label htmlFor="agro-username">Логин</label>
-        <input id="agro-username" type="text" autoComplete="username" maxLength={32} value={username} onChange={event => setUsername(event.target.value)} placeholder={localLaptop ? 'admin или логин наблюдателя' : 'Логин наблюдателя'} required />
+        <input id="agro-username" type="text" autoComplete="username" maxLength={32} value={username} onChange={event => setUsername(event.target.value)} placeholder={localLaptop ? 'admin или логин сотрудника' : 'Логин сотрудника'} required />
         <label htmlFor="agro-admin-password"><KeyRound size={15}/> Пароль</label>
         <input id="agro-admin-password" type="password" autoComplete="current-password"
           value={password} onChange={event => setPassword(event.target.value)}
@@ -71,8 +71,8 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
         {error && <div className="agro-login-error" role="alert">{error}</div>}
         <button type="submit" disabled={busy || !password.trim()}><LockKeyhole size={17}/>{busy ? 'Проверяем…' : 'Войти в AgroRadar'}</button>
         <small>{localLaptop
-          ? <>Администратор: <code>admin</code> и пароль из <code>backend/data/admin_access.txt</code>. Для жюри создай наблюдателей в разделе «Пользователи».</>
-          : <>Мобильная демонстрация: войди под выданным логином <strong>наблюдателя</strong>. Учётная запись администратора доступна только на ноутбуке.</>}</small>
+          ? <>Администратор: <code>admin</code> и пароль из <code>backend/data/admin_access.txt</code>. Роли сотрудников назначаются в разделе «Пользователи».</>
+          : <>Введи личный логин и пароль. В режиме демонстрации по Wi-Fi вход администратора доступен только на ноутбуке.</>}</small>
       </>}
     </form>
   </main>

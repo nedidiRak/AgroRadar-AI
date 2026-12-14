@@ -128,7 +128,9 @@ def _iso_date(value: str | None) -> str | None:
 
 
 def _task(conn, task_id: int) -> sqlite3.Row:
-    row = conn.execute("SELECT * FROM field_tasks WHERE id=?", (task_id,)).fetchone()
+    row = conn.execute("""
+        SELECT t.*,coalesce(f.archived,1) AS field_archived
+        FROM field_tasks t LEFT JOIN fields f ON t.field_id=f.id WHERE t.id=?""", (task_id,)).fetchone()
     if row is None:
         raise HTTPException(404, "Задание не найдено.")
     return row
@@ -136,7 +138,8 @@ def _task(conn, task_id: int) -> sqlite3.Row:
 
 def _serialize(row: sqlite3.Row, today: str) -> dict:
     due = row["due_date"] if row["status"] not in ("done", "cancelled") else None
-    return {**dict(row), "overdue": bool(due and due < today), "due_today": due == today}
+    return {**dict(row), "overdue": bool(due and due < today), "due_today": due == today,
+            "field_archived": bool(row["field_archived"])}
 
 
 def _record(conn, task_id: int, user: dict, event: str) -> dict:
@@ -162,7 +165,7 @@ def list_tasks(request: Request, field_id: int | None = None, limit: int = 200,
     if field_id is not None:
         if field_id <= 0:
             raise HTTPException(422, "Некорректный идентификатор поля.")
-        filters.append("field_id=?")
+        filters.append("t.field_id=?")
         params.append(field_id)
     if mine:
         filters.append("assignee_id=?")
@@ -172,10 +175,11 @@ def list_tasks(request: Request, field_id: int | None = None, limit: int = 200,
     with connection() as conn:
         ensure_tasks(conn)
         rows = conn.execute(f"""
-            SELECT * FROM field_tasks{where}
+            SELECT t.*,coalesce(f.archived,1) AS field_archived
+            FROM field_tasks t LEFT JOIN fields f ON t.field_id=f.id{where}
             ORDER BY status IN ('done','cancelled'), due_date IS NULL, due_date,
                      CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,
-                     id DESC LIMIT ? OFFSET ?""", (*params, limit + 1, offset)).fetchall()
+                     t.id DESC LIMIT ? OFFSET ?""", (*params, limit + 1, offset)).fetchall()
     return {"tasks": [_serialize(row, today) for row in rows[:limit]], "has_more": len(rows) > limit}
 
 
@@ -195,6 +199,8 @@ def assign_task(task_id: int, payload: TaskAssignment, request: Request):
         ensure_tasks(conn)
         conn.execute("BEGIN IMMEDIATE")
         old = _task(conn, task_id)
+        if old["field_archived"]:
+            raise HTTPException(409, "Нельзя переназначить задание архивного или недоступного поля.")
         if old["status"] in ("done", "cancelled"):
             raise HTTPException(409, "Нельзя назначить закрытое задание.")
         if old["assignee_id"] == payload.assignee_id:

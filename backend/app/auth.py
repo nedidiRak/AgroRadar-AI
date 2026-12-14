@@ -179,15 +179,11 @@ def authenticated_session(request: Request) -> tuple[str, str] | None:
         record = _SESSIONS.get(token)
         if record is None:
             return None
-        expires_at, csrf_token, username, account_id = record
+        expires_at, csrf_token, _, _ = record
         if time.monotonic() >= expires_at:
             _SESSIONS.pop(token, None)
             return None
-        if username != "admin":
-            user = _read_viewers().get(username)
-            if not user or user.get("id") != account_id:
-                _SESSIONS.pop(token, None)
-                return None
+        # session_principal validates the immutable id and current role in one read.
         return token, csrf_token
 
 
@@ -201,6 +197,7 @@ def session_principal(session: tuple[str, str]) -> dict | None:
         if username != "admin":
             user = _read_viewers().get(username)
             if not user or user["id"] != record[3]:
+                _SESSIONS.pop(session[0], None)
                 return None
             role = user.get("role", "viewer")
         return {"username": username, "role": role, "account_id": record[3]}
@@ -384,8 +381,14 @@ async def auth_guard(request: Request, call_next):
         "/api/health", "/api/auth/login", "/api/auth/status",
     )) or path in ("/docs", "/redoc", "/openapi.json")
     if protected:
-        session = authenticated_session(request)
-        principal = session_principal(session) if session else None
+        try:
+            session = authenticated_session(request)
+            principal = session_principal(session) if session else None
+        except HTTPException as error:
+            # Middleware runs outside FastAPI's route exception handler. A broken
+            # account store must deny access and return a readable response.
+            return JSONResponse(status_code=error.status_code, content={"detail": error.detail},
+                                headers={"Cache-Control": "no-store"})
         if principal is None:
             return JSONResponse(status_code=401, content={"detail": "Требуется вход в AgroRadar AI."},
                                 headers={"Cache-Control": "no-store"})
@@ -402,7 +405,7 @@ async def auth_guard(request: Request, call_next):
                                 headers={"Cache-Control": "no-store"})
         if request.method.upper() not in ("GET", "HEAD", "OPTIONS"):
             provided = request.headers.get("X-Agro-CSRF", "")
-            if not secrets.compare_digest(provided, session[1]):
+            if not provided.isascii() or not secrets.compare_digest(provided, session[1]):
                 return JSONResponse(status_code=403,
                     content={"detail": "Неверный CSRF-токен. Обнови страницу и войди снова."},
                     headers={"Cache-Control": "no-store"})
