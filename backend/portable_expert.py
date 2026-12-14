@@ -101,7 +101,7 @@ def main() -> None:
     port = _select_port()
     os.environ["AGRORADAR_WIFI_PORT"] = str(port)
     print("=" * 67, flush=True)
-    print(" AgroRadar AI 4.0 | EXPERT PORTABLE | локальная проверка", flush=True)
+    print(" AgroRadar AI 5.0 | EXPERT PORTABLE | локальная проверка", flush=True)
     print("=" * 67, flush=True)
     print("Адрес:    http://127.0.0.1:%d/" % port, flush=True)
     print("Логин:    admin", flush=True)

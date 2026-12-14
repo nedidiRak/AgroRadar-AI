@@ -63,6 +63,7 @@ async function course(role){
     await at('task-form')
     assert.ok(await page.locator('.agr-tasks-form:visible button[type=submit]').isDisabled())
     await next()
+    for(const step of ['seasons','works','inspection','farm']){await at(step); await next()}
     await at('studio');await button(page,'Открыть учебный макет').click()
     await at('catalog');await target('catalog-toggle').click()
     await at('add-widget');await target('add-temperature').click()

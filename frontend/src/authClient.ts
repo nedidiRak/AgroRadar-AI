@@ -1,8 +1,17 @@
-let csrfToken = ''
-let currentUser: { username: string; role: 'admin' | 'viewer' } | null = null
+export const roleNames = {
+  admin: 'Администратор',
+  agronomist: 'Агроном',
+  manager: 'Руководитель',
+  viewer: 'Наблюдатель',
+} as const
+export type Role = keyof typeof roleNames
+export type CurrentUser = { username: string; role: Role; account_id: string }
 
-export function setCurrentUser(username: string | null | undefined, role: 'admin' | 'viewer' | null | undefined) {
-  currentUser = username && role ? { username, role } : null
+let csrfToken = ''
+let currentUser: CurrentUser | null = null
+
+export function setCurrentUser(username?: string | null, role?: Role | null, account_id?: string | null) {
+  currentUser = username && role && account_id ? { username, role, account_id } : null
 }
 
 export function getCurrentUser() {

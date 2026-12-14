@@ -16,6 +16,8 @@ from contextlib import asynccontextmanager
 from fastapi import APIRouter, HTTPException
 from typing import Awaitable, Callable
 
+from . import weather_store
+
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/operations/monitor", tags=["Фоновый мониторинг"])
 
@@ -39,6 +41,9 @@ def status_snapshot() -> dict:
         "enabled": os.getenv("AGRORADAR_AUTO_MONITOR", "0") == "1",
         "weather_configured": bool(os.getenv("OPENWEATHER_API_KEY", "").strip()),
         "mode": "bounded_single_process",
+        "budget": weather_store.budget(),
+        "stale_minutes": weather_store.stale_minutes(),
+        "retention_days": weather_store.retention_days(),
         "note": (
             "Автообновление работает только пока запущен сервер и включён "
             "AGRORADAR_AUTO_MONITOR=1. За проход опрашивается ограниченное число полей."
@@ -56,7 +61,6 @@ def attach_monitor(
     app,
     effective_fields: Callable[[], list[dict]],
     compose: Callable[[dict], Awaitable[dict]],
-    capture: Callable[[list[dict]], object],
 ) -> None:
     """Bind a single bounded worker; no external traffic in test/import phase."""
     async def run_one_batch() -> dict:
@@ -69,7 +73,7 @@ def attach_monitor(
             _STATUS["last_started"] = datetime.now(timezone.utc).isoformat()
             _STATUS["last_error"] = ""
         try:
-            fields = effective_fields()
+            fields = await asyncio.to_thread(effective_fields)
             if not fields:
                 return {"processed": 0, "degraded": 0, "reason": "Нет полей"}
             try:
@@ -82,7 +86,6 @@ def attach_monitor(
             selected = (fields + fields)[start:start + min(size, len(fields))]
             results = await asyncio.gather(*(compose(field) for field in selected))
             degraded = sum(item.get("forecast", {}).get("source") == "unavailable" for item in results)
-            await asyncio.to_thread(capture, results)
             with _STATUS_LOCK:
                 _STATUS["processed_fields"] += len(results)
                 _STATUS["degraded_fields"] = degraded
@@ -123,12 +126,13 @@ def attach_monitor(
         if os.getenv("AGRORADAR_AUTO_MONITOR", "0") == "1":
             background["task"] = asyncio.create_task(worker(), name="agroradar-weather-monitor")
     async def on_shutdown():
-        if background["task"] is not None:
-            background["task"].cancel()
-            try:
-                await background["task"]
-            except asyncio.CancelledError:
-                pass
+        for pending in (background["task"], _task):
+            if pending is not None and not pending.done():
+                pending.cancel()
+                try:
+                    await pending
+                except asyncio.CancelledError:
+                    pass
 
     # Newer FastAPI releases removed app.add_event_handler.
     # Compose with the existing lifespan rather than replacing it outright.

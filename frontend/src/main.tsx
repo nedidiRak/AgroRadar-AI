@@ -13,7 +13,8 @@ import FieldTasks, { type SuggestedInspection } from './FieldTasks'
 import DashboardWorkspace from './DashboardWorkspace'
 import type { RenderWidget } from './WorkspaceGrid'
 import AgronomyInsights from './AgronomyInsights'
-import { apiFetch } from './authClient'
+import { apiFetch, roleNames } from './authClient'
+import {BookOpen, ClipboardCheck, LayoutDashboard, CloudSun} from 'lucide-react'
 import { setCsrfToken, setCurrentUser, getCurrentUser } from './authClient'
 import React, { useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -37,20 +38,32 @@ import './ui-palette-coverage.css'
 import './ui-appearance.css'
 import './laptop-responsive.css'
 import './workspace.css'
+import './field-management.css'
+
+const FarmOverview = React.lazy(()=>import('./FarmOverview'))
+const FieldPassport = React.lazy(()=>import('./FieldPassport'))
+const Inspections = React.lazy(()=>import('./Inspections'))
+type LinkedTask = {id:number;field_id:number;season_id?:number|null;alert_id?:number|null}
+const farmViews = [
+  {id:'farm',label:'Хозяйство',Icon:LayoutDashboard},
+  {id:'passport',label:'Паспорт',Icon:BookOpen},
+  {id:'inspections',label:'Осмотры',Icon:ClipboardCheck},
+] as const
 
 type Weather = { temperature_c:number|null;humidity_pct:number|null;wind_ms:number|null;source:string;observed_at:string|null }
 type Risk = {level:'high'|'medium'|'low'|'unknown';label:string;reason:string;basis:string;rule:string;min_temperature_next_24h_c:number|null}
 type Observation = {id:string;observed_on:string;recorded_at:string;text:string;source:'manual'}
 type CropChoice = {crop_id:string;name_ru:string;group:string;stages:{code:string;label:string;bbch:null}[]}
-type Field = {id:number;name:string;crop:string;crop_id?:string;crop_stage_code?:string;crop_risk_analysis?:CropRiskAnalysis;description:string;sowing_date?:string;growth_stage?:string;soil_type?:string;observations?:Observation[];kind:'demo'|'user';area_ha:number;lat:number;lon:number;geometry_source?:string;weather:Weather;forecast:Forecast;risk:Risk; risk_analysis?:RiskAnalysis;temperature_risk?:Risk;five_day_forecast?:FiveDayData}
+type Field = {forecast_state?:'fresh'|'demo'|'stale'|'unavailable';forecast_updated_at?:string|null;weather_error?:string;id:number;name:string;crop:string;crop_id?:string;crop_stage_code?:string;crop_risk_analysis?:CropRiskAnalysis;description:string;sowing_date?:string;growth_stage?:string;soil_type?:string;observations?:Observation[];kind:'demo'|'user';area_ha:number;lat:number;lon:number;geometry_source?:string;weather:Weather;forecast:Forecast;risk:Risk; risk_analysis?:RiskAnalysis;temperature_risk?:Risk;five_day_forecast?:FiveDayData}
 type Dashboard = { fields:Field[];count:number;high_risk_count:number;degraded_count?:number;degraded_field_ids?:number[];mode:'demo'|'live_forecast' }
-type View = 'overview' | 'fields' | 'operations' | 'assistant' | 'users'
+type View = 'overview' | 'fields' | 'operations' | 'assistant' | 'users' | 'farm' | 'passport' | 'inspections'
 const navigation: {id: View; label:string; Icon: typeof Activity}[] = [
   {id:'overview', label:'Обзор',Icon:Activity},
   {id:'fields',label:'Карта и поля',Icon:MapPinned},
   {id:'operations',label:'Центр решений',Icon:ChartNoAxesCombined},
   {id:'assistant',label:'ИИ-агроном',Icon:Bot},
 ]
+const phoneLabels: Partial<Record<View, string>> = {fields:'Карта', operations:'Решения', assistant:'ИИ', users:'Доступ'}
 const riskLabel = {high:'Высокий',medium:'Умеренный',low:'Низкий',unknown:'Нет данных'} as const
 const riskOrder = {high:0,medium:1,low:2,unknown:3} as const
 const weatherText = (value:number|null|undefined, unit:string) => value == null ? '—' : `${value} ${unit}`
@@ -100,7 +113,9 @@ function App() {
   const [form,setForm] = useState({name:'',crop:'',crop_id:'',crop_stage_code:'',description:'',sowing_date:'',growth_stage:'',soil_type:''})
   const [formError,setFormError] = useState('')
   const [busy,setBusy] = useState(false)
-  const [view,setView] = useState<View>('overview')
+  const [view,setView] = useState<View>(currentUser?.role==='agronomist'?'inspections':currentUser?.role==='manager'?'farm':'overview')
+  const [startTask,setStartTask] = useState<LinkedTask>()
+  const [weatherLoading,setWeatherLoading] = useState(false)
   const [visitedMap,setVisitedMap] = useState(false)
   const [visitedAi,setVisitedAi] = useState(false)
   const [inspection, setInspection] = useState<SuggestedInspection | null>(null)
@@ -116,11 +131,29 @@ function App() {
     if(to==='fields') setVisitedMap(true)
     if(to==='assistant') setVisitedAi(true)
     if (to !== 'operations') setInspection(null)
+    if (to !== 'inspections') setStartTask(undefined)
+    setActionMessage('')
     setView(to)
     window.scrollTo({top:0,behavior:'auto'})
   }, [])
   const navigateTraining = useCallback((to:View)=>{if(to!==view) navigate(to,true)},[view,navigate])
-  const training = useTraining(canEdit,username,navigateTraining)
+  const training = useTraining(currentUser?.role ?? 'viewer',username,navigateTraining)
+  function inspectTask(task: LinkedTask) {
+    setSelected(task.field_id)
+    setStartTask(task)
+    navigate('inspections')
+  }
+  async function refreshWeather(field: Field) {
+    setWeatherLoading(true); setActionMessage('')
+    try {
+      const result = await apiFetch('/api/fields/'+field.id+'/refresh',{method:'POST'})
+      const body = await result.json().catch(()=>({}))
+      if (!result.ok) throw Error(serverMessage(body,result.status))
+      setActionMessage('Прогноз обновлён для поля «'+field.name+'».')
+    } catch (e) {
+      setActionMessage(e instanceof Error ? e.message : 'Не удалось обновить прогноз')
+    } finally {setWeatherLoading(false);await refresh()}
+  }
   const practice = training.step && practiceStages.has(training.step.id) ? training.step.id : null
   async function logout() {
     try {
@@ -229,7 +262,7 @@ function App() {
     finally {setObservationBusy(false)}
   }
   async function deleteField(field:Field) {
-    if(busy || !window.confirm(`Удалить поле «${field.name}» и его контур? Действие нельзя отменить.`)) return
+    if(busy || !window.confirm(`Переместить поле «${field.name}» в архив? Данные и контур сохранятся.`)) return
     setBusy(true);setActionMessage('')
     try {
       const response = await apiFetch(`/api/fields/${field.id}`,{method:'DELETE'})
@@ -239,7 +272,7 @@ function App() {
       }
       if(selected===field.id) setSelected(0)
       await refresh()
-      setActionMessage(`Поле «${field.name}» удалено.`)
+      setActionMessage(`Поле «${field.name}» перемещено в архив.`)
     } catch(e) {setActionMessage(e instanceof Error?e.message:'Не удалось удалить поле')}
     finally {setBusy(false)}
   }
@@ -302,6 +335,9 @@ function App() {
     fields:['Карта и поля', canEdit?'Управляй участками, границами и карточками культур.':'Просматривай карту, контуры и карточки культур.'],
     operations:['Центр решений','История прогнозов, предупреждения и отчёты по полям.'],
     assistant:['ИИ-агроном','Обсуди выбранный участок с помощником DeepSeek.'],
+    farm:['Хозяйство','Состояние полей, выполнение заданий и результаты работы сотрудников.'],
+    passport:['Паспорт поля','Характеристики участка, сезоны, журнал работ и история обследований.'],
+    inspections:['Осмотры','Задания, результаты выездов и сохранённые на устройстве черновики.'],
     users:['Пользователи','Администрирование учётных записей и доступа.'],
   }[view]
   const picker = (id:string) => <select id={id} className="agr-field-picker" value={active?.id??''} onChange={e=>setSelected(Number(e.target.value))} aria-label="Выбрать поле">
@@ -312,8 +348,8 @@ function App() {
   const mapPanel = <section className="map-panel agr-main-map"><div className="panel-head"><h2>Карта хозяйства</h2><span>Яндекс Карты · GeoJSON</span></div><div className="map-wrap"><GeoFieldsMap fields={data?.fields??[]} geojson={geojson} activeId={active?.id} onSelect={setSelected} onSaveGeometry={saveGeometry} onCreateOutline={openCreate} canEdit={canEdit} theme={appearance.theme}/></div><div className="map-foot" data-learn="risk-legend"><span><i className="dot green"/> Низкий</span><span><i className="dot yellow"/> Умеренный</span><span><i className="dot red"/> Высокий</span></div></section>
   const fieldInfo = active && <><div className="agr-selected-card__title"><h3>{active.name}</h3><span className={`agr-risk-pill agr-risk-pill--${active.risk.level}`}>{riskLabel[active.risk.level]}</span></div>
     <p className="agr-selected-card__meta">{active.crop} · {active.area_ha} га</p>
-    <div className="agr-selected-card__numbers"><span><Thermometer size={14}/> {active.weather.temperature_c} °C</span><span><Droplets size={14}/> {weatherText(active.weather.humidity_pct,'%')}</span><span><Wind size={14}/> {active.weather.wind_ms} м/с</span></div>
-    {canEdit && <div className="agr-selected-card__actions"><button onClick={()=>openEdit(active)} disabled={busy}><Pencil size={14}/> Изменить</button><button className="agr-delete-button" onClick={()=>void deleteField(active)} disabled={busy}><Trash2 size={14}/> Удалить</button></div>}
+    <div className="agr-selected-card__numbers"><span><Thermometer size={14}/> {weatherText(active.weather.temperature_c,'°C')}</span><span><Droplets size={14}/> {weatherText(active.weather.humidity_pct,'%')}</span><span><Wind size={14}/> {weatherText(active.weather.wind_ms,'м/с')}</span></div>
+    {canEdit && <div className="agr-selected-card__actions"><button onClick={()=>openEdit(active)} disabled={busy}><Pencil size={14}/> Изменить</button><button className="agr-delete-button" onClick={()=>void deleteField(active)} disabled={busy}><Trash2 size={14}/> В архив</button></div>}
     <details className="agr-disclosure agr-field-extra" open={showFieldDetails} onToggle={e=>setShowFieldDetails(e.currentTarget.open)}><summary><span>Описание и координаты</span><ChevronDown size={15}/></summary><div className="agr-field-extra__body"><p>{active.description||'Описание ещё не добавлено.'}</p><small>{active.lat.toFixed(5)}° N, {active.lon.toFixed(5)}° E</small><small>{active.geometry_source==='user_drawn'?'Граница сохранена вручную':'Граница демонстрационная'}</small></div></details></>
   const passport = active && <details className="agr-disclosure agr-agronomy-details"><summary><span><Leaf size={15}/> Агрономический паспорт</span><ChevronDown size={15}/></summary>
       <div className="agr-agronomy-grid">
@@ -327,7 +363,7 @@ function App() {
     </details>
   const observations = (scope: string) => active && <details className="agr-disclosure agr-agronomy-details"><summary data-learn="field-journal"><span><Info size={15}/> Журнал наблюдений ({active.observations?.length ?? 0})</span><ChevronDown size={15}/></summary>
       <div className="agr-observations"><ContextHelp topic="observation"/>
-        {canEdit && <form onSubmit={e=>void addObservation(e)} className="agr-observations-form">
+        {(canEdit || currentUser?.role==='agronomist') && <form onSubmit={e=>void addObservation(e)} className="agr-observations-form">
           <label htmlFor={scope + '-observation-date'}>Дата наблюдения</label>
           <input id={scope + '-observation-date'} type="date" value={observationDate} onChange={e=>setObservationDate(e.target.value)} />
           <label htmlFor={scope + '-observation-text'}>Что заметили на поле?</label>
@@ -386,9 +422,9 @@ function App() {
       case 'cropRisk': return <CropRiskPanel analysis={active?.crop_risk_analysis}/>
       case 'analytics': return <AgronomyInsights fieldId={active?.id ?? null}/>
       case 'recommendations': return <div className="agr-risk-engine"><Recommendations actions={active?.risk_analysis?.priority_actions}/></div>
-      case 'tasks': return <FieldTasks fields={data?.fields ?? []} canEdit={canEdit} suggested={null}/>
+      case 'tasks': return <FieldTasks fields={data?.fields ?? []} canEdit={canEdit} suggested={null} onInspect={inspectTask}/>
       case 'alerts': return <AlertCenter canEdit={canEdit} onSuggest={suggestion => {setInspection(suggestion); navigate('operations')}}/>
-      case 'help': return <details className="agr-disclosure agr-data-info"><summary><Info size={15}/> Как читать показатели <ChevronDown size={15}/></summary><p>{demo?'Погода и прогноз приведены для демонстрации.':'Погодные данные и прогноз получены от OpenWeather; это модельные данные, не датчики непосредственно на участке.'} AgroRisk Engine v4.0 оценивает заморозки, осадки, ветер и сухую жару, показывает неполные данные и проверяемые действия по открытым учебным порогам. Это не подтверждённый прогноз ущерба культуре и не диагноз засухи. Отсутствующие погодные показатели помечаются как «Нет данных». Сценарии для жюри не влияют на реальные поля или контекст DeepSeek. Границы исходных полей могут быть демонстрационными.</p></details>
+      case 'help': return <details className="agr-disclosure agr-data-info"><summary><Info size={15}/> Как читать показатели <ChevronDown size={15}/></summary><p>{demo?'Погода и прогноз приведены для демонстрации.':'Погодные данные и прогноз получены от OpenWeather; это модельные данные, не датчики непосредственно на участке.'} AgroRisk Engine 3.0 оценивает заморозки, осадки, ветер и сухую жару, показывает неполные данные и проверяемые действия по открытым учебным порогам. Это не подтверждённый прогноз ущерба культуре и не диагноз засухи. Отсутствующие погодные показатели помечаются как «Нет данных». Сценарии для жюри не влияют на реальные поля или контекст DeepSeek. Границы исходных полей могут быть демонстрационными.</p></details>
     }
   }
   return <TrainingContext.Provider value={training}><div data-learn-app className={`shell agr-shell ${view === 'assistant' ? 'agr-shell--assistant' : ''} ${ui.navLabels ? '' : 'agr-shell--hide-nav-labels'} agr-density--${presetOf(ui)} agr-theme--${appearance.theme} agr-font--${appearance.fontSize}`}>
@@ -397,21 +433,45 @@ function App() {
       <button type="button" data-learn="settings" className="agr-settings-launch agr-settings-launch--brand" aria-label="Настройки интерфейса" title="Настройки интерфейса" onClick={()=>setSettingsOpen(true)}><Settings2 size={19}/></button>
       <div className="menu-title">НАВИГАЦИЯ</div>
       <nav aria-label="Разделы приложения" className="agr-navigation" style={{'--agr-nav-count':canEdit?5:4} as React.CSSProperties}>
-        {[...navigation,...(canEdit ? [{id:'users' as View,label:'Пользователи',Icon:Users}] : [])].map(({id,label,Icon})=><button key={id} type="button" className={`menu agr-nav-item ${view===id?'active':''}`} aria-label={label} title={label} aria-current={view===id?'page':undefined} onClick={()=>navigate(id)}><Icon size={19}/><span>{label}</span></button>)}
+        {[...navigation,...(canEdit ? [{id:'users' as View,label:'Пользователи',Icon:Users}] : [])].map(({id,label,Icon})=><button key={id} type="button" className={`menu agr-nav-item ${view===id?'active':''}`} aria-label={label} title={label} aria-current={view===id?'page':undefined} onClick={()=>navigate(id)}><Icon size={19}/><span data-short={phoneLabels[id] ?? label}>{label}</span></button>)}
       </nav>
-      <div className="agr-sidebar-meta"><div className="agr-sidebar-meta__dot"/> {currentUser?.username ?? 'Пользователь'} · {canEdit ? 'Администратор' : 'Наблюдатель'}<br/>AgroRadar · IT-спринт<br/><span>Русагро / AgroRadar 4.0</span></div>
+      <nav className="fm-links" aria-label="Управление полями">
+        {farmViews.map(({id,label,Icon})=><button type="button" key={id} aria-label={label} title={label} aria-current={view===id?'page':undefined} onClick={()=>navigate(id)}><Icon size={18}/><span>{label}</span></button>)}
+      </nav>
+      <div className="agr-sidebar-meta"><div className="agr-sidebar-meta__dot"/> {currentUser?.username ?? 'Пользователь'} · {roleNames[currentUser?.role ?? 'viewer']}<br/><span>AgroRadar AI · 5.0</span></div>
     </aside>
     <main className="content agr-content">
       <header className="agr-header">
-        <div><div className="eyebrow">АГРОМОНИТОРИНГ / {view==='overview'?'СВОДКА':view==='fields'?'ГЕОДАННЫЕ':view==='operations'?'АНАЛИТИКА':view==='users'?'УЧЁТНЫЕ ЗАПИСИ':'ПОМОЩНИК'}</div><h1 data-learn="page-heading">{pageInfo[0]}</h1><p>{pageInfo[1]}</p></div>
-        <div className="agr-header-actions">{ui.weatherBadge && <span className={`agr-source-status ${demo?'agr-source-status--demo':''}`}><span className="agr-pulse" />{data?(demo?'Демо-погода':data.degraded_count?'OpenWeather · частично недоступен':'OpenWeather · LIVE'):'Загрузка данных'}</span>}<button type="button" data-learn="settings" className="agr-settings-launch agr-settings-launch--header" title="Настройки интерфейса" aria-label="Настройки интерфейса" onClick={()=>setSettingsOpen(true)}><Settings2 size={17}/> Настройки</button><button className="agr-refresh" onClick={()=>void logout()} title="Выйти из системы"><LogOut size={16}/><span>Выйти</span></button><button className="agr-refresh" onClick={()=>void refresh()} disabled={loading}><RefreshCcw size={16} className={loading?'agr-spin':''}/><span>{loading?'Обновляем…':'Обновить'}</span></button></div>
+        <div><div className="eyebrow">АГРОМОНИТОРИНГ / {view==='overview'?'СВОДКА':view==='fields'?'ГЕОДАННЫЕ':view==='operations'?'АНАЛИТИКА':view==='users'?'УЧЁТНЫЕ ЗАПИСИ':view==='assistant'?'ПОМОЩНИК':'УПРАВЛЕНИЕ ПОЛЯМИ'}</div><h1 data-learn="page-heading">{pageInfo[0]}</h1><p>{pageInfo[1]}</p></div>
+        <div className="agr-header-actions">{ui.weatherBadge && <span className={`agr-source-status ${demo?'agr-source-status--demo':''}`}><span className="agr-pulse" />{data?(demo?'Демо-погода':data.degraded_count?'OpenWeather · есть пропуски':'OpenWeather · сохранено'):'Загрузка данных'}</span>}<button type="button" data-learn="settings" className="agr-settings-launch agr-settings-launch--header" title="Настройки интерфейса" aria-label="Настройки интерфейса" onClick={()=>setSettingsOpen(true)}><Settings2 size={17}/> Настройки</button><button className="agr-refresh" onClick={()=>void logout()} title="Выйти из системы"><LogOut size={16}/><span>Выйти</span></button><button className="agr-refresh" onClick={()=>void refresh()} disabled={loading}><RefreshCcw size={16} className={loading?'agr-spin':''}/><span>{loading?'Обновляем…':'Обновить'}</span></button></div>
       </header>
-      {!canEdit && ui.viewerNotice && <div className="agr-viewer-banner" role="status">Режим наблюдателя: просмотр полей, карты и рисков, а также диалог с ИИ. Изменение данных отключено.</div>}
+      {currentUser?.role==='viewer' && ui.viewerNotice && <div className="agr-viewer-banner" role="status">Режим наблюдателя: просмотр полей, карты и рисков, а также диалог с ИИ. Изменение данных отключено.</div>}
       {error && <div className="error" role="alert">{error}. Проверь, что FastAPI запущен через START_AGRORADAR.bat.</div>}
-      {data && (data.degraded_count ?? 0) > 0 && <div className="error" role="status">Погода временно недоступна для {data.degraded_count} из {data.count} полей. Контуры и данные участков сохранены. Нет данных — не означает отсутствие риска.</div>}
+      {data && (data.degraded_count ?? 0) > 0 && <div className="error" role="status">Нет актуального прогноза для {data.degraded_count} из {data.count} полей. Контуры и данные участков сохранены. Нет данных — не означает отсутствие риска.</div>}
       {actionMessage && <div className="action-message" role="status">{actionMessage}</div>}
       {geoError && view==='fields' && <div className="error" role="alert">{geoError}. Точечные маркеры продолжат работать, если есть данные полей.</div>}
 
+      {active && !demo && ['overview','fields','operations'].includes(view) &&
+        <div className="fm-weather" role="status" data-state={active.forecast_state}>
+          <span><CloudSun size={18}/><b>{active.name}</b>
+            {active.forecast_state==='stale'?'Прогноз устарел':active.forecast_state==='fresh'?'Прогноз получен':'Прогноз недоступен'}
+            {active.forecast_updated_at && ' · '+new Date(active.forecast_updated_at).toLocaleString('ru-RU')}
+            {active.weather_error && <small>{active.weather_error}</small>}
+          </span>
+          {canEdit && <button type="button" disabled={weatherLoading || loading} onClick={()=>void refreshWeather(active)}>
+            <RefreshCcw size={15}/>{weatherLoading?'Запрос погоды…':'Обновить прогноз поля'}</button>}
+        </div>}
+      <React.Suspense fallback={<p role="status">Загружаем раздел…</p>}>
+        {view==='farm' && <section data-learn-view="farm" className="agr-page" aria-label="Аналитика хозяйства">
+          {data && <FarmOverview fields={data.fields} open={id=>{setSelected(id);navigate('passport')}}/>}
+        </section>}
+        {view==='passport' && <section data-learn-view="passport" className="agr-page" aria-label="Карточка участка">
+          {data && <FieldPassport fields={data.fields} activeId={active?.id ?? 0} onPick={setSelected} onRefresh={refresh} onMap={()=>navigate('fields')} geojson={geojson}/>}
+        </section>}
+        {view==='inspections' && <section data-learn-view="inspections" className="agr-page" aria-label="Рабочее место агронома">
+          {data && <Inspections fields={data.fields} startTask={startTask}/>}
+        </section>}
+      </React.Suspense>
       <section data-learn-view="overview" className="agr-page agr-page--overview" hidden={view!=='overview'} aria-label="Сводка хозяйства">
         <TrainingWelcome/>
         <div hidden={!!practice}><DashboardWorkspace key={username} preferences={ui} render={renderWidget} fields={data?.fields ?? []}
@@ -425,6 +485,7 @@ function App() {
           <aside className="agr-map-sidebar"><div className="agr-map-sidebar__head"><h2>Участки <span>{data?.count??0}</span></h2><div className="agr-search"><Search size={15}/><input value={fieldQuery} onChange={e=>setFieldQuery(e.target.value)} placeholder="Найти поле или культуру" aria-label="Поиск поля" /></div></div>
             <div className="agr-map-field-list">{filteredFields.map(field=><button data-learn="field-choice" key={field.id} type="button" className={`agr-map-field ${active?.id===field.id?'is-selected':''}`} onClick={()=>setSelected(field.id)}><span className={`agr-map-field__indicator agr-risk-${field.risk.level}`}/><span><strong>{field.name}</strong><small>{field.crop} · {field.area_ha} га</small></span></button>)}{!filteredFields.length&&<div className="agr-empty">Участки не найдены.</div>}</div>
             <div className="agr-selected-card">{active?<>{fieldInfo}
+              <button type="button" className="fm-passport" onClick={()=>navigate('passport')}><BookOpen size={16}/> Открыть паспорт поля</button>
               {passport}
               {observations('map')}
               <button className="agr-selected-card__ask" onClick={()=>navigate('assistant')}><Bot size={16}/> Обсудить с ИИ <ArrowRight size={14}/></button>
@@ -443,10 +504,10 @@ function App() {
       </section>
       <section data-learn-view="operations" className="agr-page agr-page--operations" hidden={view!=='operations'} aria-label="Центр аналитики и предупреждений">
         {view==='operations' && <OperationsCenter fields={data?.fields ?? []} activeId={active?.id ?? 0}
-          onPick={setSelected} canEdit={canEdit} mode={data?.mode ?? 'demo'} initialInspection={inspection}/>}
+          onPick={setSelected} canEdit={canEdit} mode={data?.mode ?? 'demo'} initialInspection={inspection} onInspect={inspectTask}/>}
       </section>
       {canEdit && <section className="agr-page agr-page--users" hidden={view!=='users'} aria-label="Управление пользователями">{view==='users' && <UserManager/>}</section>}
-      {ui.footer && <footer className="agr-footer">AgroRadar AI · Конкурсный прототип · Карта: Яндекс Карты · Данные исходных участков могут быть демонстрационными</footer>}
+      {ui.footer && <footer className="agr-footer">AgroRadar AI 5.0 · Пилотная версия · Карта: Яндекс Карты · Данные исходных участков могут быть демонстрационными</footer>}
       {settingsOpen && <UiSettings value={ui} appearance={appearance} onAppearance={setAppearance} onChange={setVisibility} onPreset={useUiPreset} onClose={closeSettings}/>}
       {canEdit && dialog && <div className="field-modal-backdrop" role="presentation" onMouseDown={e=>{if(e.target===e.currentTarget && !busy) setDialog(null)}}>
         <div className="field-modal" role="dialog" aria-modal="true" aria-labelledby="field-dialog-title">

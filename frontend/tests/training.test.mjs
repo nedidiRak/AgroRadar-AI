@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {adminSteps,observerSteps,practiceStages,topics} from '../src/training/scenarios.ts'
+import {managerSteps,agronomistSteps,adminSteps,observerSteps,practiceStages,topics} from '../src/training/scenarios.ts'
 
-test('both role routes have stable, unique checkpoints and a reachable finish',()=>{
-  for(const steps of [adminSteps,observerSteps]){
+test('all role routes have stable, unique checkpoints and a reachable finish',()=>{
+  for(const steps of [adminSteps,observerSteps,managerSteps,agronomistSteps]){
     assert.equal(steps[0].id,'welcome')
     assert.equal(steps.at(-1).id,'finish')
     assert.equal(new Set(steps.map(s=>s.id)).size,steps.length)

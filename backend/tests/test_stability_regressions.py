@@ -96,7 +96,8 @@ def test_sqlite_connection_closes_if_schema_setup_fails(monkeypatch, tmp_path):
         row_factory = None
 
         def execute(self, _statement):
-            return None
+            if not _statement.startswith("PRAGMA"):
+                raise sqlite3.DatabaseError("simulated schema failure")
 
         def executescript(self, _statement):
             raise sqlite3.DatabaseError("simulated schema failure")

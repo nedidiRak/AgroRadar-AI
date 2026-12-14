@@ -36,8 +36,9 @@ from .compression import ReadGZipMiddleware
 from .reports import report_router
 from .workspace_layouts import router as workspace_router
 from .onboarding import router as onboarding_router
+from . import field_store, inspections, farm
 
-app = FastAPI(title='AgroRadar AI API', version='4.0.0')
+app = FastAPI(title='AgroRadar AI API', version='5.0.0')
 # Register inside auth_guard: its streaming response wrapper otherwise hides
 # the final body size, so even tiny health and status responses get compressed.
 app.add_middleware(ReadGZipMiddleware, minimum_size=1024, compresslevel=4)
@@ -48,6 +49,9 @@ app.include_router(onboarding_router)
 app.include_router(monitoring_router)
 app.include_router(crop_risk_router)
 app.include_router(backup_router)
+app.include_router(field_store.router)
+app.include_router(inspections.router)
+app.include_router(farm.router)
 
 @app.get('/api/public-config', include_in_schema=False)
 def public_client_config():
@@ -69,7 +73,7 @@ FIELDS = [
     {'id': 4, 'name': 'Поле Западное', 'crop': 'Соя', 'area_ha': 93, 'lat': 50.592, 'lon': 36.505},
 ]
 
-# Saved user-traced polygons are persisted separately from demo geometry.
+# Read-only legacy inputs and optional compatibility export on new installations.
 DATA_DIR = Path(os.getenv('AGRORADAR_DATA_DIR', str(Path(__file__).resolve().parents[1] / 'data')))
 GEOMETRY_FILE = DATA_DIR / 'field_geometries.json'
 CATALOG_FILE = DATA_DIR / 'fields.json'
@@ -89,11 +93,15 @@ class FieldMetadata(BaseModel):
     soil_type: str | None = None
     crop_id: str | None = None
     crop_stage_code: str | None = None
+    farm: str | None = None
+    irrigated: bool | None = None
+    notes: str | None = None
 
 
 class FieldObservationCreate(BaseModel):
     text: str
     observed_on: str | None = None
+    season_id: int | None = None
 
 
 class FieldCreate(FieldMetadata):
@@ -111,7 +119,16 @@ def normalise_metadata(payload: FieldMetadata) -> dict:
         raise HTTPException(422, 'Укажи культуру (до 80 символов)')
     if len(description) > 2000:
         raise HTTPException(422, 'Описание не должно превышать 2000 символов')
-    return {'name': name, 'crop': crop, 'description': description}
+    data = {'name': name, 'crop': crop, 'description': description}
+    for key, maximum in (('farm', 120), ('notes', 2000)):
+        if key in payload.model_fields_set:
+            value = (getattr(payload, key) or '').strip()
+            if len(value) > maximum:
+                raise HTTPException(422, f'Превышено ограничение в {maximum} символов.')
+            data[key] = value
+    if 'irrigated' in payload.model_fields_set:
+        data['irrigated'] = payload.irrigated
+    return data
 
 
 def validate_iso_date(value: str | None, title: str) -> str:
@@ -172,9 +189,8 @@ def new_observation(payload: FieldObservationCreate) -> dict:
     }
 
 
-def read_catalog() -> dict:
-    # Backward-compatible: do not erase old four fields or old saved GeoJSON.
-    # Once fields.json exists, it is authoritative, including deletions.
+def legacy_catalog() -> dict:
+    # Only for the initial migration. Even an empty v4 catalog is authoritative.
     if not CATALOG_FILE.exists():
         return {'version': 1, 'next_id': 5,
                 'fields': [{**field, 'description': '', 'kind': 'demo',
@@ -185,7 +201,7 @@ def read_catalog() -> dict:
     except (json.JSONDecodeError, OSError) as exc:
         raise HTTPException(500, 'Каталог полей повреждён. Восстанови fields.json из резервной копии.') from exc
     if (not isinstance(catalog, dict) or not isinstance(catalog.get('fields'), list)
-            or not isinstance(catalog.get('next_id'), int)):
+            or type(catalog.get('next_id')) is not int):
         raise HTTPException(500, 'Неверный формат каталога fields.json')
     return catalog
 
@@ -201,22 +217,7 @@ def save_catalog(catalog: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def assert_unique_name(fields: list[dict], name: str, exclude_id: int | None = None) -> None:
-    if any(field['id'] != exclude_id and field['name'].casefold() == name.casefold()
-           for field in fields):
-        raise HTTPException(409, 'Поле с таким названием уже существует')
-
-
-def all_geometries() -> dict:
-    # Prefer canonical new catalog geometry, preserve legacy v0.5 saved overrides.
-    stored = stored_geometries()
-    for field in read_catalog()['fields']:
-        if field.get('coordinates'):
-            stored[str(field['id'])] = {'coordinates': field['coordinates']}
-    return stored
-
-
-def stored_geometries() -> dict:
+def legacy_geometries() -> dict:
     if not GEOMETRY_FILE.exists():
         return {}
     try:
@@ -226,14 +227,6 @@ def stored_geometries() -> dict:
     if not isinstance(data, dict):
         raise HTTPException(500, 'Неверный формат данных геометрии')
     return data
-
-
-def save_geometries(data: dict) -> None:
-    GEOMETRY_FILE.parent.mkdir(parents=True, exist_ok=True)
-    preserve_previous(GEOMETRY_FILE)
-    temp_file = GEOMETRY_FILE.with_suffix('.tmp')
-    temp_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-    temp_file.replace(GEOMETRY_FILE)
 
 
 def polygon_area_center(ring: list[list[float]]) -> tuple[float, float, float]:
@@ -327,29 +320,8 @@ def validate_ring(coords: list[list[float]]) -> list[list[float]]:
 
 
 def effective_fields() -> list[dict]:
-    stored = all_geometries()
-    result = []
-    for record in read_catalog()['fields']:
-        # The polygon is exported only as GeoJSON, not repeated in weather dashboard.
-        field = {key: value for key, value in record.items() if key != 'coordinates'}
-        field.setdefault('description', '')
-        field.setdefault('kind', 'demo')
-        field.setdefault('sowing_date', '')
-        field.setdefault('growth_stage', '')
-        field.setdefault('crop_id', '')
-        field.setdefault('crop_stage_code', '')
-        field.setdefault('soil_type', '')
-        field.setdefault('observations', [])
-        override = stored.get(str(field['id']))
-        if override:
-            ring = override['coordinates']
-            area, lat, lon = polygon_area_center(ring)
-            field.update(area_ha=round(area, 2), lat=round(lat, 6), lon=round(lon, 6),
-                         geometry_source='user_drawn')
-        else:
-            field['geometry_source'] = 'demo_generated'
-        result.append(field)
-    return result
+    return field_store.read_fields()
+
 
 DEMO_WEATHER = {
     1: {'temperature_c': -2.0, 'humidity_pct': 83, 'wind_ms': 3.1},
@@ -364,10 +336,10 @@ _CACHE_TTL_SECONDS = 900  # 15 minutes; in production use Redis/shared caching.
 
 
 def find_field(field_id: int) -> dict:
-    for field in effective_fields():
-        if field['id'] == field_id:
-            return field
-    raise HTTPException(status_code=404, detail='Поле не найдено')
+    records = field_store.read_fields(field_id)
+    if not records:
+        raise HTTPException(status_code=404, detail='Поле не найдено')
+    return records[0]
 
 
 def _approx_demo_ring(field: dict, variation: int) -> list[list[float]]:
@@ -437,33 +409,55 @@ def _demo_data(field: dict) -> dict:
          'temperature_c': round(points[index % 8]['temperature_c'] + ((index // 8) % 3 - 1) * 1.2, 1)}
         for index in range(8, 40)
     ]
-    return {'weather': {**sample, 'source': 'demo', 'observed_at': None},
+    return {'forecast_state': 'demo', 'forecast_updated_at': None,
+            'weather': {**sample, 'source': 'demo', 'observed_at': None},
             'forecast': {'min_temperature_next_24h_c': minimum,
                          'source': 'demo', 'sample_count': len(points),
                          'period_hours': 24, 'points': points},
             'five_day_forecast': build_five_day_forecast(extended, 'demo', field, issued_at=now)}
 
 
-# Limit simultaneous external calls: one page load may request weather for many fields.
-# Protects against bursts and transient provider throttling.
-_WEATHER_REQUESTS = asyncio.Semaphore(4)
+# One ASGI event loop in the local launcher. Join identical outstanding requests
+# instead of queuing multiple copies of the same network call.
+from functools import lru_cache
+
+from . import weather_store
+
+_INFLIGHT: dict[tuple, asyncio.Task] = {}
+
+
+@lru_cache(maxsize=1)
+def _weather_slots(loop: asyncio.AbstractEventLoop) -> asyncio.Semaphore:
+    # asyncio primitives bind to an event loop; do not reuse across restarts.
+    return asyncio.Semaphore(4)
+
+
+def _provider_key(endpoint: str, field: dict, key: str) -> tuple:
+    fingerprint = hashlib.sha256(key.encode('utf-8')).hexdigest()[:12]
+    return (endpoint, field['lat'], field['lon'], fingerprint)
 
 
 async def _openweather_request(endpoint: str, field: dict, key: str) -> dict:
-    # Key fingerprint invalidates cached responses if the operator changes credentials.
-    # The credential itself is never written to logs or returned to the browser.
-    fingerprint = hashlib.sha256(key.encode('utf-8')).hexdigest()[:12]
-    cache_key = (endpoint, round(field['lat'], 4), round(field['lon'], 4), fingerprint)
+    cache_key = _provider_key(endpoint, field, key)
     cached = _CACHE.get(cache_key)
     if cached and cached[0] > time.monotonic():
         return cached[1]
+    loop_key = (asyncio.get_running_loop(), cache_key)
+    task = _INFLIGHT.get(loop_key)
+    if task is None:
+        task = asyncio.create_task(_fetch_provider(endpoint, field, key, cache_key))
+        _INFLIGHT[loop_key] = task
+        task.add_done_callback(lambda _: _INFLIGHT.pop(loop_key, None))
+    # One disconnect must not cancel another client's pending request.
+    return await asyncio.shield(task)
 
-    # A timeout that succeeds with a manual 20-second call should not immediately
-    # be treated as an invalid API key by the dashboard.
-    async with _WEATHER_REQUESTS:
+
+async def _fetch_provider(endpoint: str, field: dict, key: str, cache_key: tuple) -> dict:
+    async with _weather_slots(asyncio.get_running_loop()):
         async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=10.0)) as client:
             for attempt in range(2):
                 try:
+                    await asyncio.to_thread(weather_store.reserve_request)
                     response = await client.get(
                         'https://api.openweathermap.org/data/2.5/' + endpoint,
                         params={'lat': field['lat'], 'lon': field['lon'],
@@ -473,7 +467,9 @@ async def _openweather_request(endpoint: str, field: dict, key: str) -> dict:
                     data = response.json()
                     if not isinstance(data, dict):
                         raise ValueError('OpenWeather returned non-object JSON')
-                    _CACHE[cache_key] = (time.monotonic() + _CACHE_TTL_SECONDS, data)
+                    data['_received_at'] = datetime.now(timezone.utc).isoformat(timespec='microseconds')
+                    ttl = min(_CACHE_TTL_SECONDS, weather_store.stale_minutes() * 60)
+                    _CACHE[cache_key] = (time.monotonic() + ttl, data)
                     return data
                 except httpx.HTTPStatusError as exc:
                     # Retry only transient provider errors; never retry 401/bad key.
@@ -497,8 +493,13 @@ async def field_conditions(field: dict) -> dict:
         current, future = await asyncio.gather(
             _openweather_request('weather', field, key),
             _openweather_request('forecast', field, key),
+            return_exceptions=True,
         )
-        now = datetime.now(timezone.utc).timestamp()
+        for response in (current, future):
+            if isinstance(response, BaseException):
+                raise response
+        received = future.get('_received_at') or datetime.now(timezone.utc).isoformat(timespec='microseconds')
+        now = datetime.fromisoformat(received).timestamp()
         all_timestamps = [entry for entry in future['list']
                           if now <= float(entry['dt']) < now + 5 * 24 * 3600]
         timestamps = [entry for entry in all_timestamps if float(entry['dt']) <= now + 24 * 3600]
@@ -525,7 +526,8 @@ async def field_conditions(field: dict) -> dict:
                 'wind_gust_ms': (round(float(entry['wind']['gust']), 1) if 'gust' in entry.get('wind', {}) else None),
             })
         points = [p for p in all_points if p['timestamp'] <= now + 24 * 3600]
-        return {
+        conditions = {
+            'forecast_state': 'fresh', 'forecast_updated_at': received,
             'weather': {
                 'temperature_c': round(float(current['main']['temp']), 1),
                 'humidity_pct': int(current['main']['humidity']),
@@ -540,6 +542,9 @@ async def field_conditions(field: dict) -> dict:
             'five_day_forecast': build_five_day_forecast(
                 all_points, 'openweather_forecast_3h', field, issued_at=int(now)),
         }
+        # Reject malformed non-finite provider values before SQLite or JSON output.
+        json.dumps(conditions, allow_nan=False)
+        return conditions
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code
         reason = ('OpenWeather отклонил API-ключ (HTTP 401).' if code == 401 else
@@ -559,7 +564,7 @@ async def field_conditions(field: dict) -> dict:
             f'Ошибка соединения с OpenWeather для поля «{field.get("name", "?")}»: '
             f'{type(exc).__name__}. Проверь доступность сервиса или повтори запрос.'
         )) from exc
-    except (ValueError, KeyError, TypeError, IndexError) as exc:
+    except (ValueError, KeyError, TypeError, IndexError, OverflowError, OSError, AttributeError) as exc:
         raise HTTPException(status_code=503, detail=(
             f'Не удалось разобрать погодные данные поля «{field.get("name", "?")}»: '
             f'{type(exc).__name__}. Ключ может быть действительным; требуется проверить ответ API.'
@@ -568,7 +573,27 @@ async def field_conditions(field: dict) -> dict:
 
 
 async def compose_field(field: dict) -> dict:
-    conditions = await field_conditions(field)
+    # Active acquisition for explicit single-field queries, AI and the scheduler.
+    try:
+        conditions = await field_conditions(field)
+    except HTTPException as exc:
+        if exc.status_code == 503:
+            try:
+                await asyncio.to_thread(weather_store.record_failure, field, str(exc.detail))
+            except (sqlite3.Error, OSError):
+                logger.warning("Cannot record provider failure for field %s", field["id"])
+        raise
+    result = analyze_field(field, conditions)
+    if result.get('forecast_state') == 'fresh':
+        try:
+            await asyncio.to_thread(capture_dashboard, [result])
+        except (sqlite3.Error, OSError) as exc:
+            logger.warning('Forecast persistence unavailable: %s', type(exc).__name__)
+            raise HTTPException(503, 'Получен прогноз, но не удалось записать его в архив.') from exc
+    return result
+
+
+def analyze_field(field: dict, conditions: dict) -> dict:
     forecast = conditions['forecast']
     temperature_risk = risk_from_temperature(forecast['min_temperature_next_24h_c'],
                                           'forecast_24h' if forecast['source'] != 'demo' else 'demo_forecast_24h')
@@ -609,7 +634,7 @@ def unavailable_field(field: dict, detail: str) -> dict:
         'risk': analysis['overall'], 'temperature_risk': temperature_risk,
         'risk_analysis': analysis,
         'crop_risk_analysis': evaluate_crop_risk(field, forecast),
-        'weather_error': detail,
+        'weather_error': detail, 'forecast_state': 'unavailable', 'forecast_updated_at': None,
     }
 
 
@@ -625,21 +650,22 @@ async def compose_field_resilient(field: dict) -> dict:
 
 @app.get('/api/health')
 def health():
-    return {'status': 'ok', 'version': '4.0.0',
+    return {'status': 'ok', 'version': '5.0.0',
             'weather_mode': 'live' if os.getenv('OPENWEATHER_API_KEY', '').strip() else 'demo'}
 
 
 @app.get('/api/fields')
-def fields():
-    return effective_fields()
+def fields(include_archived: bool = False):
+    return field_store.read_fields(include_archived=include_archived)
 
 
 @app.get('/api/fields.geojson')
-def fields_geojson():
-    stored = all_geometries()
+def fields_geojson(include_archived: bool = False):
+    records = field_store.read_fields(include_archived=include_archived, geometry=True)
+    stored = {str(f['id']): {'coordinates': f['coordinates']} for f in records if 'coordinates' in f}
     return {'type': 'FeatureCollection',
             'features': [make_feature(field, index, stored)
-                         for index, field in enumerate(effective_fields())],
+                         for index, field in enumerate(records)],
             'metadata': {'crs': 'EPSG:4326',
                          'notice': 'Демо-границы приблизительны. Нарисованные контуры — пользовательские, не кадастровые.'}}
 
@@ -649,14 +675,30 @@ def field_detail(field_id: int):
     return find_field(field_id)
 
 
+@app.post('/api/fields/{field_id}/refresh')
+async def refresh_field(field_id: int, request: Request):
+    if request.state.agro_user.get('role') != 'admin':
+        raise HTTPException(403, 'Обновление доступно только администратору.')
+    field = find_field(field_id)
+    key = os.getenv('OPENWEATHER_API_KEY', '').strip()
+    if not key:
+        raise HTTPException(409, 'Обновление невозможно без ключа OpenWeather.')
+    # An explicit refresh bypasses the 15-minute response cache, never the budget.
+    for endpoint in ('weather', 'forecast'):
+        _CACHE.pop(_provider_key(endpoint, field, key), None)
+    details = await compose_field(field)
+    await asyncio.to_thread(record_event, request.state.agro_user['username'], 'forecast_refreshed', field_id)
+    return details
+
+
 @app.get('/api/fields/{field_id}/weather')
 async def field_weather(field_id: int):
-    return (await field_conditions(find_field(field_id)))['weather']
+    return (await compose_field(find_field(field_id)))['weather']
 
 
 @app.get('/api/fields/{field_id}/forecast')
 async def field_forecast(field_id: int):
-    return (await field_conditions(find_field(field_id)))['forecast']
+    return (await compose_field(find_field(field_id)))['forecast']
 
 
 @app.get('/api/fields/{field_id}/five-day-forecast')
@@ -669,6 +711,7 @@ async def field_five_day_forecast(field_id: int):
 async def field_risks(field_id: int):
     details = await compose_field_resilient(find_field(field_id))
     return {'field_id': field_id, 'risk_type': 'multi_weather_screening_24h',
+            'forecast_state': details['forecast_state'], 'forecast_updated_at': details['forecast_updated_at'],
             'risk': details['risk'], 'temperature_risk': details['temperature_risk'],
             'risk_analysis': details['risk_analysis'],
             'crop_risk_analysis': details['crop_risk_analysis'],
@@ -684,7 +727,7 @@ async def field_agronomy(field_id: int):
     providers for all 500 fields on the main dashboard.
     """
     field = find_field(field_id)
-    details = await compose_field_resilient(field)
+    details = (await asyncio.to_thread(weather_overview, [field]))[0]
     return await build_agronomy(field, details["forecast"])
 
 
@@ -701,18 +744,35 @@ def risk_scenario(scenario: str):
     return simulate_scenario(scenario)
 
 
+def weather_overview(fields: list[dict]) -> list[dict]:
+    """Read-only display path shared by dashboard, reports and farm statistics."""
+    if not os.getenv('OPENWEATHER_API_KEY', '').strip():
+        return [analyze_field(field, _demo_data(field)) for field in fields]
+    samples = weather_store.latest_samples([field['id'] for field in fields])
+    results = []
+    for field in fields:
+        try:
+            conditions = weather_store.cached_conditions(field, samples.get(field['id']))
+            if conditions['forecast_state'] == 'fresh':
+                results.append(analyze_field(field, conditions))
+            else:
+                results.append({**unavailable_field(field, conditions['weather_error']), **conditions})
+        except (ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
+            logger.warning("Cannot read weather snapshot for field %s: %s", field['id'], type(exc).__name__)
+            results.append(unavailable_field(field, 'Повреждён снимок прогноза. Обновите поле.'))
+    return results
+
+
 @app.get('/api/dashboard')
-async def dashboard():
-    # Expected provider failures degrade only the affected field. Field metadata,
-    # geometry and working forecasts for other fields remain available.
-    results = await asyncio.gather(*(compose_field_resilient(field) for field in effective_fields()))
+def dashboard():
+    results = weather_overview(effective_fields())
     degraded = [field for field in results if field['weather']['source'] == 'unavailable']
-    # History must not make the core dashboard unavailable if disk is full,
-    # SQLite is locked, or a previous snapshot database is damaged.
-    try:
-        await asyncio.to_thread(capture_dashboard, results)
-    except (sqlite3.Error, OSError) as exc:
-        logger.warning("Risk-history persistence unavailable: %s", type(exc).__name__)
+    if not os.getenv('OPENWEATHER_API_KEY', '').strip():
+        # Keep the existing, explicitly synthetic training history.
+        try:
+            capture_dashboard(results)
+        except (sqlite3.Error, OSError) as exc:
+            logger.warning("Risk-history persistence unavailable: %s", type(exc).__name__)
     return {
         'fields': results, 'count': len(results),
         'high_risk_count': sum(field['risk']['level'] == 'high' for field in results),
@@ -722,51 +782,47 @@ async def dashboard():
     }
 
 
-def log_change(request: Request, action: str, field_id: int | None = None, details: str = '') -> None:
-    username = getattr(request.state, 'agro_user', {}).get('username', 'system')
-    try:
-        record_event(username, action, field_id, details)
-    except (sqlite3.Error, OSError) as exc:
-        logger.warning("Activity log unavailable: %s", type(exc).__name__)
-
-
 @app.post('/api/fields', status_code=status.HTTP_201_CREATED)
 def create_field(payload: FieldCreate, request: Request):
     meta = normalise_metadata(payload)
     ring = validate_ring(payload.coordinates)
     area, lat, lon = polygon_area_center(ring)
-    with CATALOG_LOCK:
-        catalog = read_catalog()
-        assert_unique_name(catalog['fields'], meta['name'])
-        field_id = max(catalog['next_id'], max((f['id'] for f in catalog['fields']), default=0) + 1)
-        catalog['next_id'] = field_id + 1
-        catalog['fields'].append({
+    with field_store.write() as conn:
+        field_id = conn.execute('SELECT next_id FROM field_schema').fetchone()[0]
+        field_store.unique_name(conn, meta['name'], field_id)
+        conn.execute('UPDATE field_schema SET next_id=next_id+1')
+        field_store.insert_field(conn, {
             'id': field_id, **meta, **normalise_agronomy(payload),
-            'observations': [], 'kind': 'user', 'area_ha': round(area, 2),
-            'lat': round(lat, 6), 'lon': round(lon, 6), 'coordinates': ring,
+            'registered_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+            'kind': 'user', 'area_ha': round(area, 2), 'lat': round(lat, 6),
+            'lon': round(lon, 6), 'coordinates': ring,
         })
-        save_catalog(catalog)
-        _CACHE.clear()
-    log_change(request, 'field_created', field_id, meta['name'])
-    return {'created': True, 'field': find_field(field_id)}
+        field_store.audit(conn, request, 'field_created', field_id, meta['name'])
+        field = field_store.rows(conn, field_id)[0]
+    _CACHE.clear()
+    return {'created': True, 'field': field}
 
 
 @app.put('/api/fields/{field_id}')
 def edit_field(field_id: int, payload: FieldMetadata, request: Request):
     meta = {**normalise_metadata(payload), **normalise_agronomy(payload)}
-    with CATALOG_LOCK:
-        catalog = read_catalog()
-        assert_unique_name(catalog['fields'], meta['name'], exclude_id=field_id)
-        target = next((f for f in catalog['fields'] if f['id'] == field_id), None)
-        if target is None:
-            raise HTTPException(404, 'Поле не найдено')
-        if target.get('crop') != meta['crop'] and payload.crop_id is None:
-            target['crop_id'] = ''
-            target['crop_stage_code'] = ''
-        target.update(meta)
-        save_catalog(catalog)
-    log_change(request, 'field_updated', field_id, meta['name'])
-    return {'saved': True, 'field': find_field(field_id)}
+    with field_store.write() as conn:
+        target = field_store.require_field(conn, field_id)
+        meta['name_key'] = field_store.unique_name(conn, meta['name'], field_id)
+        if 'description' not in payload.model_fields_set:
+            meta.pop('description')
+        if target['crop'] != meta['crop']:
+            meta.setdefault('crop_id', '')
+            meta.setdefault('crop_stage_code', '')
+        season = field_store.active_season(conn, field_id)
+        if season is not None:
+            changed = {key: meta[key] for key in ('crop', 'sowing_date', 'growth_stage') if key in meta}
+            field_store.validate_season_dates({**season, **changed})
+            field_store.update(conn, 'field_seasons', season['id'], changed)
+        field_store.update(conn, 'fields', field_id, meta)
+        field_store.audit(conn, request, 'field_updated', field_id, meta['name'])
+        field = field_store.rows(conn, field_id)[0]
+    return {'saved': True, 'field': field}
 
 
 @app.get('/api/fields/{field_id}/observations')
@@ -778,94 +834,75 @@ def field_observations(field_id: int):
 @app.post('/api/fields/{field_id}/observations', status_code=status.HTTP_201_CREATED)
 def create_field_observation(field_id: int, payload: FieldObservationCreate, request: Request):
     observation = new_observation(payload)
-    with CATALOG_LOCK:
-        catalog = read_catalog()
-        target = next((field for field in catalog['fields'] if field['id'] == field_id), None)
-        if target is None:
-            raise HTTPException(404, 'Поле не найдено')
-        notes = target.setdefault('observations', [])
-        if len(notes) >= 500:
+    with field_store.write() as conn:
+        field_store.require_field(conn, field_id)
+        count = conn.execute('SELECT COUNT(*) FROM field_observations WHERE field_id=?', (field_id,)).fetchone()[0]
+        if count >= 500:
             raise HTTPException(422, 'Достигнут предел 500 наблюдений для одного поля')
-        notes.append(observation)
-        save_catalog(catalog)
-    log_change(request, 'observation_added', field_id)
+        season_id = payload.season_id
+        if season_id is not None:
+            field_store.require_season(conn, field_id, season_id)
+        elif not payload.observed_on and (active := field_store.active_season(conn, field_id)):
+            season_id = active['id']
+        observation['author'] = request.state.agro_user['username']
+        observation['season_id'] = season_id
+        field_store.insert_note(conn, field_id, observation, season_id)
+        field_store.audit(conn, request, 'observation_added', field_id)
     return {'created': True, 'field_id': field_id, 'observation': observation}
 
 
 @app.delete('/api/fields/{field_id}/observations/{observation_id}')
 def delete_field_observation(field_id: int, observation_id: str, request: Request):
-    with CATALOG_LOCK:
-        catalog = read_catalog()
-        target = next((field for field in catalog['fields'] if field['id'] == field_id), None)
-        if target is None:
-            raise HTTPException(404, 'Поле не найдено')
-        notes = target.setdefault('observations', [])
-        before = len(notes)
-        target['observations'] = [item for item in notes if item.get('id') != observation_id]
-        if len(target['observations']) == before:
+    with field_store.write() as conn:
+        field_store.require_field(conn, field_id)
+        deleted = conn.execute('DELETE FROM field_observations WHERE field_id=? AND id=?',
+                               (field_id, observation_id))
+        if not deleted.rowcount:
             raise HTTPException(404, 'Наблюдение не найдено')
-        save_catalog(catalog)
-    log_change(request, 'observation_deleted', field_id)
+        field_store.audit(conn, request, 'observation_deleted', field_id)
     return {'deleted': True, 'observation_id': observation_id}
 
 
 @app.delete('/api/fields/{field_id}')
 def delete_field(field_id: int, request: Request):
-    with CATALOG_LOCK:
-        catalog = read_catalog()
-        if not any(f['id'] == field_id for f in catalog['fields']):
-            raise HTTPException(404, 'Поле не найдено')
-        catalog['fields'] = [f for f in catalog['fields'] if f['id'] != field_id]
-        save_catalog(catalog)  # authoritative: deletion survives a server restart
-        # Legacy geometries are safe even if they remain orphaned, since IDs are never reused.
-        _CACHE.clear()
-    log_change(request, 'field_deleted', field_id)
-    return {'deleted': True, 'field_id': field_id}
+    # v4 clients remove a field from the map. Retain all history for recovery.
+    field_store.archive(field_id, field_store.Archive(archived=True), request)
+    return {'deleted': True, 'archived': True, 'field_id': field_id}
 
 
 @app.put('/api/fields/{field_id}/geometry')
 def update_field_geometry(field_id: int, payload: GeometryUpdate, request: Request):
     ring = validate_ring(payload.coordinates)
-    with CATALOG_LOCK:
-        catalog = read_catalog()
-        target = next((f for f in catalog['fields'] if f['id'] == field_id), None)
-        if target is None:
-            raise HTTPException(404, 'Поле не найдено')
-        area, lat, lon = polygon_area_center(ring)
-        target.update(coordinates=ring, area_ha=round(area, 2),
-                      lat=round(lat, 6), lon=round(lon, 6))
-        save_catalog(catalog)
-        _CACHE.clear()
-    log_change(request, 'geometry_updated', field_id)
+    area, lat, lon = polygon_area_center(ring)
+    with field_store.write() as conn:
+        field_store.require_field(conn, field_id)
+        field_store.set_geometry(conn, field_id, ring)
+        field_store.update(conn, 'fields', field_id, {
+            'area_ha': round(area, 2), 'lat': round(lat, 6), 'lon': round(lon, 6),
+        })
+        field_store.audit(conn, request, 'geometry_updated', field_id)
+        field = field_store.rows(conn, field_id)[0]
+    _CACHE.clear()
     return {'saved': True, 'field_id': field_id,
-            'feature': make_feature(find_field(field_id), 0, all_geometries())}
+            'feature': make_feature(field, 0, {str(field_id): {'coordinates': ring}})}
 
 
 @app.delete('/api/fields/{field_id}/geometry')
 def reset_field_geometry(field_id: int, request: Request):
-    with CATALOG_LOCK:
-        catalog = read_catalog()
-        target = next((f for f in catalog['fields'] if f['id'] == field_id), None)
-        if target is None:
-            raise HTTPException(404, 'Поле не найдено')
-        if target.get('kind') == 'user':
-            raise HTTPException(409, 'У созданного поля нет демонстрационной границы. Используй «Изменить контур».')
-        target.pop('coordinates', None)
+    with field_store.write() as conn:
+        target = field_store.require_field(conn, field_id)
         original = next((f for f in FIELDS if f['id'] == field_id), None)
-        if original:
-            target.update(lat=original['lat'], lon=original['lon'], area_ha=original['area_ha'])
-        save_catalog(catalog)
-        legacy = stored_geometries()
-        if str(field_id) in legacy:
-            legacy.pop(str(field_id))
-            save_geometries(legacy)
-        _CACHE.clear()
-    log_change(request, 'geometry_reset', field_id)
+        if target['kind'] != 'demo' or not original:
+            raise HTTPException(409, 'У созданного поля нет демонстрационной границы. Используй «Изменить контур».')
+        conn.execute('DELETE FROM field_geometries WHERE field_id=?', (field_id,))
+        field_store.update(conn, 'fields', field_id, {k: original[k] for k in ('lat', 'lon', 'area_ha')})
+        field_store.audit(conn, request, 'geometry_reset', field_id)
+    _CACHE.clear()
     return {'restored_demo_geometry': True, 'field_id': field_id}
 
 
 # Printable reports operate on the same already validated field data.
-app.include_router(report_router(find_field, compose_field_resilient, effective_fields))
+app.include_router(report_router(find_field, weather_overview, effective_fields))
 
 # Inspection tasks belong to existing fields and keep their own audit trail.
 from .operations_tasks import build_tasks_router
@@ -877,7 +914,7 @@ app.include_router(build_ai_router(find_field, compose_field_resilient))
 
 # Bounded background scanning is OFF by default: enable explicitly for real operations.
 from .monitor_scheduler import router as monitor_router, attach_monitor
-attach_monitor(app, effective_fields, compose_field_resilient, capture_dashboard)
+attach_monitor(app, effective_fields, compose_field_resilient)
 app.include_router(monitor_router)
 
 # Separate, opt-in Wi-Fi demo: serve only the compiled React bundle.

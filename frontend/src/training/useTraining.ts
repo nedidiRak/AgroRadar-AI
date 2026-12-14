@@ -1,14 +1,14 @@
 import {createContext, useCallback, useContext, useEffect, useRef, useState} from 'react'
-import {apiFetch} from '../authClient'
-import {adminSteps, observerSteps, version, type TrainingView} from './scenarios'
+import {apiFetch, type Role} from '../authClient'
+import {adminSteps, observerSteps, managerSteps, agronomistSteps, version, type TrainingView} from './scenarios'
 
 type Status = 'new' | 'active' | 'paused' | 'declined' | 'completed'
 type Progress = {step:string; status:Status}
 const initial: Progress = {step:'welcome', status:'new'}
 const endpoint = '/api/me/onboarding'
 
-export function useTraining(admin:boolean, account:string|undefined, navigate:(view:TrainingView)=>void) {
-  const steps = admin ? adminSteps : observerSteps
+export function useTraining(role:Role, account:string|undefined, navigate:(view:TrainingView)=>void) {
+  const steps = {admin:adminSteps,viewer:observerSteps,agronomist:agronomistSteps,manager:managerSteps}[role]
   const [progress, setProgress] = useState(initial)
   const [running, setRunning] = useState(false)
   const [ready, setReady] = useState(false)
@@ -34,7 +34,7 @@ export function useTraining(admin:boolean, account:string|undefined, navigate:(v
         if (!res.ok) throw Error()
         const data = await res.json()
         if (generation.current !== token) return
-        if (data.version !== version || data.role !== (admin?'admin':'viewer') ||
+        if (data.version !== version || data.role !== role ||
             !steps.some(s => s.id===data.step) || !Number.isSafeInteger(data.revision) ||
             !['new','active','paused','declined','completed'].includes(data.status)) throw Error()
         revision.current = data.revision
@@ -46,7 +46,7 @@ export function useTraining(admin:boolean, account:string|undefined, navigate:(v
     }
     void load()
     return () => {++generation.current; controller.abort()}
-  }, [admin, account, steps, retry])
+  }, [role, account, steps, retry])
 
   const record = useCallback((next:Progress) => {
     setProgress(next)

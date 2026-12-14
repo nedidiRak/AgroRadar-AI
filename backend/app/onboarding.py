@@ -10,7 +10,9 @@ from . import workspace_layouts
 router = APIRouter(prefix="/api/me", tags=["Обучение"])
 VERSION = 1
 COMMON = {"welcome", "choose-field", "weather", "precipitation", "alerts", "risk", "question", "interpret", "finish"}
-ADMIN = COMMON | {"overview", "boundary", "journal", "task", "task-form", "studio", "catalog",
+MANAGER = COMMON | {"farm", "seasons", "works"}
+AGRONOMIST = COMMON | {"seasons", "works", "inspection"}
+ADMIN = MANAGER | AGRONOMIST | {"overview", "boundary", "journal", "task", "task-form", "studio", "catalog",
                   "add-widget", "move-widget", "resize-widget", "save-layout"}
 
 
@@ -47,7 +49,7 @@ def read_checkpoint(request: Request):
 @router.put("/onboarding")
 def save_checkpoint(payload: Checkpoint, request: Request):
     key = identity(request)
-    steps = ADMIN if key[1] == "admin" else COMMON
+    steps = {"admin": ADMIN, "agronomist": AGRONOMIST, "manager": MANAGER}.get(key[1], COMMON)
     if (payload.step not in steps or (payload.status == "completed" and payload.step != "finish")
             or (payload.status == "new" and payload.step != "welcome")):
         raise HTTPException(422, "Этот этап недоступен в текущем маршруте.")

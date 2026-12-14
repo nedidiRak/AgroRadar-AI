@@ -1,13 +1,13 @@
-# AgroRadar AI 4.0 — готовый архив для эксперта
+# AgroRadar AI 5.0 — готовый архив для эксперта
 
 **Эксперту не нужны Python, Node.js, npm, Git и виртуальное окружение.**
-Отправь один ZIP: AgroRadar-Expert-Windows-v4.zip (или AgroRadar-Expert-SEND.zip с ключами).
+Этот документ относится к сборке AgroRadar-Expert-Windows-v5.zip с демонстрационным входом. У [отдельного пакета START.cmd](README.md#windows-x64) другой способ запуска и собственный пароль.
 
 ## Как автору получить архив
 
 1. Открой [GitHub Actions](https://github.com/nedidiRak/AgroRadar-AI/actions/workflows/ci.yml).
-2. Выбери последний успешный запуск основной ветки main.
-3. В разделе Artifacts скачай AgroRadar-Expert-Windows-v4.
+2. Выбери успешное задание Expert portable Windows EXE для нужного коммита ветки версии 5.0.
+3. В разделе Artifacts скачай AgroRadar-Expert-Windows-v5.
 4. Распакуй и убедись, что есть AgroRadar-Expert.exe и папка _internal.
 5. Для реальных DeepSeek, OpenWeather и Яндекс Карт открой ADD_MY_KEYS.cmd, введи ключи. Скрипт создаст готовый ZIP AgroRadar-Expert-SEND.zip рядом с папкой. **Ключи в нём находятся открытым текстом** и предназначены исключительно для адресной передачи эксперту.
 6. Если ключи не нужны, отправляй первый скачанный архив без дополнительных действий.

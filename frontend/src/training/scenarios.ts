@@ -1,4 +1,4 @@
-export type TrainingView = 'overview' | 'fields' | 'operations' | 'assistant'
+export type TrainingView = 'overview' | 'fields' | 'operations' | 'assistant' | 'farm' | 'passport' | 'inspections'
 type Topic = 'start' | 'overview' | 'map' | 'weather' | 'risk' | 'ai' | 'work' | 'layout' | 'finish'
 export type Step = {
   id: string; topic: Topic; view: TrainingView; target?: string; title: string; text: string
@@ -46,6 +46,16 @@ const studio: Step[] = [
 ]
 export const practiceStages = new Set(studio.slice(1).map(step => step.id))
 export const observerSteps: Step[] = [welcome, choose, weather, precipitation, alerts, risk, question, interpret, finish]
+const passport: Step = {id:'seasons',topic:'work',view:'passport',target:'passport-seasons',title:'Проверьте сезон поля',
+  text:'Паспорт хранит историю культур и урожайности. Для каждого сезона можно сопоставить план и факт. Неизвестный год старой записи остаётся пустым.',optional:true}
+const work: Step = {id:'works',topic:'work',view:'passport',target:'passport-works',title:'Учтите выполненную работу',
+  text:'В журнале укажите вид работы, дату и обработанную площадь. Для осмотра с фотографией используйте отдельную форму обследования.',optional:true}
+const inspection: Step = {id:'inspection',topic:'work',view:'inspections',target:'new-inspection',title:'Сохраните осмотр в поле',
+  text:'Откройте назначенное задание, укажите, что удалось проверить, и добавьте фото. Если связь пропала, сохраните черновик в этом браузере. После подключения отправьте его и укажите результат задания.',optional:true}
+const farm: Step = {id:'farm',topic:'overview',view:'farm',target:'farm-filters',title:'Проверьте хозяйство',
+  text:'Выберите сезон и ответственного. Внизу видны просрочки и поля для повторного осмотра. Сводный отчёт включает всё хозяйство.'}
+export const agronomistSteps: Step[] = [welcome,choose,passport,alerts,inspection,work,question,interpret,finish]
+export const managerSteps: Step[] = [welcome,farm,choose,passport,work,alerts,risk,finish]
 export const adminSteps: Step[] = [welcome,
   {id:'overview',topic:'overview',view:'overview',target:'overview-stats',title:'Оцените ситуацию в хозяйстве',
     text:'Сравните число полей и участков с высоким риском. Для проверки конкретного участка перейдите к карте через меню.',optional:true},
@@ -58,5 +68,6 @@ export const adminSteps: Step[] = [welcome,
     text:'Нажмите «Новое задание», чтобы посмотреть поля формы. Для упражнения достаточно её открыть.',action:'click',hint:'Нажмите «Новое задание»'},
   {id:'task-form',topic:'work',view:'operations',target:'task-preview',title:'Свяжите проверку с полем',
     text:'В форме указывают поле, название и что именно проверить. Можно назначить ответственного и срок. После сохранения ход работы виден в списке заданий. Здесь доступен учебный просмотр.'},
+  passport, work, inspection, farm,
   ...studio, {...finish,text:'Выберите своё поле и сравните ожидаемую температуру с причиной риска. Если требуется осмотр, назначьте полевое задание и внесите результат в журнал.'},
 ]

@@ -5,3 +5,6 @@ uvicorn[standard]==0.54.0
 httpx==0.28.1
 python-dotenv==1.2.4
 qrcode==8.2
+# Multipart photo uploads and verified, metadata-free JPEG previews.
+python-multipart==0.0.34
+Pillow==13.0.0

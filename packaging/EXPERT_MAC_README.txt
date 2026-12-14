@@ -1,4 +1,4 @@
-AgroRadar AI 4.0 — ЭКСПЕРТНАЯ ВЕРСИЯ ДЛЯ macOS
+AgroRadar AI 5.0 — ЭКСПЕРТНАЯ ВЕРСИЯ ДЛЯ macOS
 
 1. Выберите архив под свой процессор:
    AppleSilicon — Mac с Apple M1/M2/M3/M4 и более новыми Apple Silicon.
