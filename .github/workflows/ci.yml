@@ -154,6 +154,24 @@ jobs:
           node frontend/tests/browser-responsive.mjs
           node frontend/tests/browser-workspace.mjs
           node frontend/tests/browser-widgets.mjs
+          node frontend/tests/browser-inspections.mjs
+          node frontend/tests/browser-task-roles.mjs
+          node frontend/tests/browser-passport.mjs
+      - name: Exercise farm controls with 500 synthetic fields
+        shell: bash
+        run: |
+          npm --prefix frontend run build
+          demo="$RUNNER_TEMP/agroradar-scale"
+          python backend/demo_farm.py "$demo" --serve --scale-test > "$demo.log" 2>&1 &
+          demo_pid=$!
+          trap 'kill "$demo_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 45); do
+            if curl -sf http://127.0.0.1:8095/api/health >/dev/null; then break; fi
+            sleep 1
+          done
+          export AGRO_COUNT=500
+          export AGRO_FARM_PASSWORD="$(awk '$1=="demo_lead" {print $2}' "$demo.log")"
+          node frontend/tests/browser-farm.mjs
       - name: Upload browser debug screenshots
         if: failure()
         uses: actions/upload-artifact@v4
@@ -275,7 +293,7 @@ jobs:
       - name: Upload READY-TO-SEND Windows expert archive
         uses: actions/upload-artifact@v4
         with:
-          name: AgroRadar-Expert-Windows-v4
+          name: AgroRadar-Expert-Windows-v5
           path: dist/AgroRadar-Expert/
           if-no-files-found: error
           retention-days: 30

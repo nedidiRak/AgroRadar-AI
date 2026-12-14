@@ -11,7 +11,7 @@ $ErrorActionPreference = 'Stop'
 $Root = $PSScriptRoot
 Set-Location -LiteralPath $Root
 Write-Host ''
-Write-Host 'AgroRadar AI 4.0 - prepare expert ZIP with real API keys'
+Write-Host 'AgroRadar AI 5.0 - prepare expert ZIP with real API keys'
 Write-Host 'Keys go ONLY to this local settings.env, never to GitHub.'
 Write-Host 'Press Enter to leave a key blank (demo mode).'
 Write-Host ''
