@@ -29,6 +29,7 @@ export default function FarmOverview({fields,open}:{fields:{id:number;name:strin
   const [error,setError] = useState('')
   const [loading,setLoading] = useState(true)
   const [page,setPage] = useState(0)
+  const [filtersOpen,setFiltersOpen] = useState(()=>!window.matchMedia('(max-width: 650px)').matches)
   const [followUp,setFollowUp] = useState(false)
   const [reload,setReload] = useState(0)
   const query = new URLSearchParams(Object.entries(filters).filter(([,v])=>v)).toString()
@@ -53,9 +54,11 @@ export default function FarmOverview({fields,open}:{fields:{id:number;name:strin
   const research = ['admin','manager'].includes(getCurrentUser()?.role ?? '')
   return <div className="farm5">
     <section className="farm5-panel" data-learn="farm-filters">
-      <div className="farm5-flex"><h2><ListFilter size={19}/> Отбор данных</h2>
+      <div className="farm5-flex"><button type="button" className="farm5-toggle" aria-expanded={filtersOpen} onClick={()=>setFiltersOpen(!filtersOpen)}>
+          <ListFilter size={19}/> Фильтры {query && '· '+Object.values(filters).filter(Boolean).length}
+        </button>
         <button type="button" onClick={()=>{setFilters(reset);setFollowUp(false);setPage(0)}}>Сбросить</button></div>
-      <div className="farm5-filters">
+      <div hidden={!filtersOpen}><div className="farm5-filters">
         <label>Поле<select {...bind('field_id')}><option value="">Все поля</option>{fields.map(f=><option key={f.id} value={f.id}>{f.name}</option>)}</select></label>
         <label>Культура<select {...bind('crop')}><option value="">Все культуры</option>{data?.options.crops.map(c=><option key={c}>{c}</option>)}</select></label>
         <label>Сезон<select {...bind('year')}><option value="">Все годы</option>{data?.options.years.map(y=><option key={y}>{y}</option>)}</select></label>
@@ -65,12 +68,12 @@ export default function FarmOverview({fields,open}:{fields:{id:number;name:strin
         <label>Период по<input type="date" {...bind('date_to')}/></label>
       </div>
       <p>Период учитывает дату работы, осмотра и срок задания (без срока — дату создания). Риск и предупреждения показаны на сегодня.
-        Повторная проверка определяется по последнему осмотру в выборке.</p>
+        Повторная проверка определяется по последнему осмотру в выборке.</p></div>
     </section>
     {loading && <p role="status">Обновляем показатели…</p>}
     {error && <div role="alert" className="farm5-panel">{error} <button type="button" onClick={()=>setReload(r=>r+1)}>Повторить</button></div>}
     {!error && data && !loading && <>
-      <div className="farm5-flex"><h2>{fmt.format(data.totals.area_ha)} га · {data.totals.fields} полей</h2>
+      <div className="farm5-flex"><h2>{fmt.format(data.totals.area_ha)} га · полей в выборке {data.totals.fields}</h2>
         <small>{data.fields.some(f=>f.demo) && 'Есть демонстрационные поля · '}{new Date(data.generated_at).toLocaleString('ru-RU')}</small></div>
       <section className="farm5-metrics" aria-label="Показатели хозяйства">
         {metrics.map(([key,label,Icon])=><article key={key} className={key==='overdue' && data.totals[key]?'farm5-warn':''}>
@@ -100,7 +103,7 @@ export default function FarmOverview({fields,open}:{fields:{id:number;name:strin
           <ArrowRight size={18}/></button>)}
         {!visible.length && <p>Нет полей по заданным условиям.</p>}
         {visible.length>20 && <div className="farm5-flex"><button disabled={!page} onClick={()=>setPage(page-1)}>Назад</button>
-          {page+1} из {Math.ceil(visible.length/20)}<button disabled={(page+1)*20>=visible.length} onClick={()=>setPage(page+1)}>Далее</button></div>}
+          <span aria-live="polite">{page+1} из {Math.ceil(visible.length/20)}</span><button disabled={(page+1)*20>=visible.length} onClick={()=>setPage(page+1)}>Далее</button></div>}
       </section>
       <section className="farm5-panel"><h2>Отчёты и данные</h2>
         <p>В сводке по всему хозяйству используются все действующие поля за весь период. Исследовательская выгрузка также включает архивные записи. Фильтры экрана не применяются.</p>

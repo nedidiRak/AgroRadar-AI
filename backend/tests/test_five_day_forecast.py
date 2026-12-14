@@ -71,6 +71,9 @@ def test_live_forecasts_are_archived_by_utc_day_without_duplicates(monkeypatch, 
     monkeypatch.setattr(main, "_openweather_request", fake_request)
     main._CACHE.clear()
     client = TestClient(main.app)
+    # V5 acquires and archives forecasts on explicit update, never on a read.
+    updated = client.post("/api/fields/1/refresh")
+    assert updated.status_code == 200, updated.text
     response = client.get("/api/dashboard")
     assert response.status_code == 200, response.text
     field = response.json()["fields"][0]

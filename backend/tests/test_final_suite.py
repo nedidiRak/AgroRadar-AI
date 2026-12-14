@@ -62,11 +62,20 @@ def test_live_alert_acknowledge_and_resolve(client, monkeypatch):
     monkeypatch.setenv("OPENWEATHER_API_KEY", "TEST_ONLY")
     state = {"level": "high"}
 
-    async def compose(field):
-        return live_field(field, level=state["level"])
+    # Exercise the actual acquisition and alert path. Opening a v5 dashboard
+    # only displays the latest sample; it cannot advance a real alert.
+    import time
+    async def provider(endpoint, field, key):
+        now = int(time.time())
+        if endpoint == "weather":
+            return {"main": {"temp": 6, "humidity": 70}, "wind": {"speed": 4}, "dt": now}
+        temp = -4 if state["level"] == "high" else 4
+        return {"list": [{"dt": now + 3600 + i * 10800,
+                          "main": {"temp": temp, "temp_min": temp, "humidity": 70},
+                          "wind": {"speed": 4, "gust": 6}} for i in range(8)]}
 
-    monkeypatch.setattr(main, "compose_field_resilient", compose)
-    # dashboard captures LIVE warning signals; no provider API is called.
+    monkeypatch.setattr(main, "_openweather_request", provider)
+    assert client.post("/api/fields/1/refresh").status_code == 200
     assert client.get("/api/dashboard").status_code == 200
     alerts = client.get("/api/operations/alerts?status=open").json()["alerts"]
     assert alerts
@@ -79,6 +88,8 @@ def test_live_alert_acknowledge_and_resolve(client, monkeypatch):
                client.get("/api/operations/alerts?status=acknowledged").json()["alerts"])
     state["level"] = "low"
     assert client.get("/api/dashboard").status_code == 200
+    assert client.get("/api/operations/alerts?status=resolved").json()["alerts"] == []
+    assert client.post("/api/fields/1/refresh").status_code == 200
     resolved = client.get("/api/operations/alerts?status=resolved").json()["alerts"]
     assert any(row["id"] == frost["id"] for row in resolved)
     assert client.put(f"/api/operations/alerts/{frost['id']}",

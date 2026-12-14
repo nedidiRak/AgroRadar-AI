@@ -168,7 +168,7 @@ def list_tasks(request: Request, field_id: int | None = None, limit: int = 200,
         filters.append("t.field_id=?")
         params.append(field_id)
     if mine:
-        filters.append("assignee_id=?")
+        filters.append("t.assignee_id=?")
         params.append(request.state.agro_user.get("account_id"))
     where = (" WHERE " + " AND ".join(filters)) if filters else ""
     today = date.today().isoformat()
@@ -177,8 +177,8 @@ def list_tasks(request: Request, field_id: int | None = None, limit: int = 200,
         rows = conn.execute(f"""
             SELECT t.*,coalesce(f.archived,1) AS field_archived
             FROM field_tasks t LEFT JOIN fields f ON t.field_id=f.id{where}
-            ORDER BY status IN ('done','cancelled'), due_date IS NULL, due_date,
-                     CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,
+            ORDER BY t.status IN ('done','cancelled'), t.due_date IS NULL, t.due_date,
+                     CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,
                      t.id DESC LIMIT ? OFFSET ?""", (*params, limit + 1, offset)).fetchall()
     return {"tasks": [_serialize(row, today) for row in rows[:limit]], "has_more": len(rows) > limit}
 

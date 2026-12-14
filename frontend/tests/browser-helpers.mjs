@@ -3,7 +3,7 @@ import { chromium } from 'playwright'
 
 export const site = 'http://127.0.0.1:5173'
 export const secret = 'AgroRadar-Test-Only-Password!2026'
-export const browserOptions = process.env.PLAYWRIGHT_HEADLESS_SHELL === '1' ? {headless:true} : {channel:'chrome', headless:true}
+export const browserOptions = process.env.AGRO_CHROMIUM ? {executablePath:process.env.AGRO_CHROMIUM,headless:true} : process.env.PLAYWRIGHT_HEADLESS_SHELL === '1' ? {headless:true} : {channel:'chrome', headless:true}
 export const launch = () => chromium.launch({...browserOptions, args:['--no-sandbox']})
 export const button = (page, name) => page.getByRole('button',{name,exact:true})
 export async function login(page, username = 'admin', password = secret) {

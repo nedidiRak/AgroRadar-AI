@@ -1,19 +1,21 @@
 """Management indicators and printable reports. Reads never refresh a provider."""
 from __future__ import annotations
 
+import csv
 import html
+import io
 import json
 from collections import Counter, defaultdict
 from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 
 from . import field_store, monitoring
 from .inspections import ensure_inspections
 from .operations_tasks import ensure_tasks
-from .reports import _csv_response
+from .reports import _csv_response, _csv_safe
 
 router = APIRouter(prefix="/api", tags=["Хозяйство и отчёты"])
 WORK = dict(tillage="Обработка почвы", sowing="Посев", fertilizing="Внесение удобрений",
@@ -58,6 +60,7 @@ def overview(field_id: int | None = None, crop: str = "", year: int | None = Non
     start, end = str(date_from or date.min), str(date_to or date.max)
     with monitoring.connection() as db:
         _prepare(db)
+        db.execute("BEGIN")
         fields = _records(db, "SELECT id,name,crop,area_ha,lat,lon,kind,crop_id,crop_stage_code,"
                               "growth_stage FROM fields WHERE archived=0 ORDER BY name")
         seasons = _index(_records(db, "SELECT * FROM field_seasons ORDER BY year DESC, id DESC"))
@@ -231,35 +234,64 @@ def _farm_report(data):
     return subtitle, blocks
 
 
-def _research(db, field_id, generated):
-    # Read forecasts and actual observations independently. A date coincidence
-    # does not establish a causal link, a matching season or even a match.
-    rows = [["Сформировано UTC","Сущность","ID","Поле","Сезон","Дата события","Предупреждение",
-             "Задание","Источник","Версия правил","Начало прогноза","Конец прогноза","Данные JSON"]]
-    for entity, table, time_key in [
-        ("Прогноз","weather_snapshots","received_at"), ("Предупреждение","alerts","first_seen"),
-        ("Наблюдение","field_observations","observed_on"), ("Осмотр","field_inspections","observed_at"),
-        ("Сезон","field_seasons","created_at"), ("Работа","agricultural_operations","worked_on")]:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
-            continue
-        sql, args = f"SELECT * FROM {table}", []
-        if field_id is not None:
-            sql += " WHERE field_id=?"
-            args.append(field_id)
-        if table == "field_inspections":
-            sql += (" AND " if args else " WHERE ") + "status='completed'"
-        for row in db.execute(sql+" ORDER BY id", args):
-            item = dict(row)
-            for key in ("initial_hash", "last_hash", "client_id", "author_id", "extra_json"):
-                item.pop(key, None)
-            for k in ("weather_json","forecast_json","risk_json"):
-                if k in item:
-                    item[k] = json.loads(item[k])
-            rows.append([generated,entity,item["id"],item["field_id"],item.get("season_id"),item.get(time_key),
-                         item["id"] if table=="alerts" else item.get("alert_id"),item.get("task_id"),
-                         item.get("source","Ввод пользователя"),item.get("rules_version"),
-                         item.get("period_from"),item.get("period_to"),json.dumps(item,ensure_ascii=False,separators=(",",":"))])
-    return _csv_response(rows, "agro-research.csv")
+# Columns and table identifiers below are a closed server-side list.
+_SERIES = [
+    ("Прогноз", "weather_snapshots", "received_at"),
+    ("Предупреждение", "alerts", "first_seen"),
+    ("Наблюдение", "field_observations", "observed_on"),
+    ("Осмотр", "field_inspections", "observed_at"),
+    ("Сезон", "field_seasons", "created_at"),
+    ("Работа", "agricultural_operations", "worked_on"),
+]
+
+
+def _research(field_id, generated):
+    """Stream bounded batches. Never hold a SQLite reader across a slow client write."""
+    with monitoring.connection() as db:
+        _prepare(db)
+        upper = {table: db.execute(f"SELECT max(rowid) FROM {table}").fetchone()[0] or 0
+                 for _, table, _ in _SERIES}
+        demos = {r[0] for r in db.execute("SELECT id FROM fields WHERE kind='demo'")}
+
+    def stream():
+        yield "\ufeffСформировано UTC;Сущность;ID;Поле;Сезон;Дата события;Предупреждение;Задание;Источник;" \
+              "Версия правил;Начало прогноза;Конец прогноза;Демонстрационное поле;Данные JSON\r\n"
+        for entity, table, time_key in _SERIES:
+            sql = f"SELECT rowid AS cursor_id,* FROM {table} WHERE rowid>? AND rowid<=?"
+            params = [upper[table]]
+            if field_id is not None:
+                sql += " AND field_id=?"
+                params.append(field_id)
+            if table == "field_inspections":
+                sql += " AND status='completed'"
+            cursor = 0
+            while cursor < upper[table]:
+                with monitoring.connection() as db:
+                    items = _records(db, sql+" ORDER BY rowid LIMIT 32", (cursor, *params))
+                if not items:
+                    break
+                out = io.StringIO(newline="")
+                writer = csv.writer(out, delimiter=";")
+                for item in items:
+                    cursor = item.pop("cursor_id")
+                    for key in ("initial_hash", "last_hash", "client_id", "author_id", "extra_json"):
+                        item.pop(key, None)
+                    for key in ("weather_json", "forecast_json", "risk_json"):
+                        if key in item:
+                            try:
+                                item[key] = json.loads(item[key])
+                            except (ValueError, TypeError):
+                                item["invalid_json"] = True
+                    row = [generated, entity, item["id"], item["field_id"], item.get("season_id"), item.get(time_key),
+                           item["id"] if table=="alerts" else item.get("alert_id"), item.get("task_id"),
+                           item.get("source","Ввод пользователя"), item.get("rules_version"),
+                           item.get("period_from"), item.get("period_to"), _bool(item["field_id"] in demos),
+                           json.dumps(item, ensure_ascii=False, separators=(",",":"))]
+                    writer.writerow([_csv_safe(v) for v in row])
+                yield out.getvalue()
+
+    return StreamingResponse(stream(), media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition":'attachment; filename="agro-research.csv"'})
 
 
 def _html(title, subtitle, blocks, generated):
@@ -294,13 +326,14 @@ def report(request: Request, kind: str, field_id: int | None = None, season_id: 
     if kind == "research" and request.state.agro_user["role"] not in ("admin","manager"):
         raise HTTPException(403, "Выгрузка доступна руководителю и администратору.")
     generated, title = monitoring.timestamp(), TITLES[kind]
+    if kind == "research":
+        return _research(field_id, generated)
     if kind == "farm":
         subtitle, blocks = _farm_report(overview(field_id=field_id))
     else:
         with monitoring.connection() as db:
             _prepare(db)
-            if kind == "research":
-                return _research(db, field_id, generated)
+            db.execute("BEGIN")
             subtitle, blocks = _field_reports(db, kind, field_id, season_id, inspection_id)
     if format == "csv":
         rows = [[title,subtitle],["Сформировано (UTC)",generated]]

@@ -15,12 +15,19 @@ def setup(monkeypatch, tmp_path):
 def test_one_provider_failure_preserves_all_fields_without_fake_weather(monkeypatch, tmp_path):
     client = setup(monkeypatch, tmp_path)
 
-    async def partial(field):
+    import time
+    async def partial(endpoint, field, key):
         if field['id'] == 2:
             raise HTTPException(503, 'OpenWeather timeout for field 2')
-        return main._demo_data(field)
+        now = int(time.time())
+        if endpoint == 'weather':
+            return {'main': {'temp': 12, 'humidity': 60}, 'wind': {'speed': 3}, 'dt': now}
+        return {'list': [{'dt': now + 3600, 'main': {'temp': 10, 'temp_min': 9, 'humidity': 65}}]}
 
-    monkeypatch.setattr(main, 'field_conditions', partial)
+    monkeypatch.setattr(main, '_openweather_request', partial)
+    for field_id in range(1, 5):
+        refresh = client.post(f'/api/fields/{field_id}/refresh')
+        assert refresh.status_code == (503 if field_id == 2 else 200)
     response = client.get('/api/dashboard')
     assert response.status_code == 200, response.text
     data = response.json()
@@ -38,7 +45,7 @@ def test_one_provider_failure_preserves_all_fields_without_fake_weather(monkeypa
     assert missing['risk_analysis']['known_count'] == 0
     assert missing['risk_analysis']['coverage_complete'] is False
     assert 'timeout' in missing['weather_error']
-    assert healthy['weather']['source'] == 'demo'
+    assert healthy['weather']['source'] == 'openweather_current'
     assert client.get('/api/fields.geojson').status_code == 200
 
 
@@ -81,5 +88,9 @@ def test_unexpected_programming_errors_are_not_silenced(monkeypatch, tmp_path):
     async def broken(field):
         raise HTTPException(422, 'Internal validation error')
     monkeypatch.setattr(main, 'field_conditions', broken)
-    response = client.get('/api/dashboard')
-    assert response.status_code == 422
+    assert client.post('/api/fields/1/refresh').status_code == 422
+    assert client.get('/api/fields/1/risks').status_code == 422
+    def broken_snapshot(field, sample):
+        raise HTTPException(422, 'Invalid stored record')
+    monkeypatch.setattr(main.weather_store, 'cached_conditions', broken_snapshot)
+    assert client.get('/api/dashboard').status_code == 422

@@ -173,6 +173,12 @@ export default function InspectionForm({initial, fields, fixedField, onClose}: F
     {status === 'new' && 'Изменения сохраняются в этом браузере.'}
   </div>
   return <form className="inspect-card inspect-stack" aria-label="Обследование поля"
+    onKeyDown={event => {
+      // Pressing Enter in an observation should not finalize a field visit.
+      if (event.key === 'Enter' && event.target instanceof HTMLInputElement && event.target.type === 'text') {
+        event.preventDefault()
+      }
+    }}
     onSubmit={event => {event.preventDefault(); void finish()}}>
     <div className="inspect-row">
       <h2>{initial.revision || initial.server ? 'Черновик обследования' : 'Новое обследование'}</h2>
@@ -240,6 +246,7 @@ export default function InspectionForm({initial, fields, fixedField, onClose}: F
     {error && <p className="inspect-error" role="alert">{error}</p>}
     {busy && <p role="status">{busy}</p>}
     {status === 'failed' && <p className="inspect-error" role="alert">Изменения не сохранены. {localError}</p>}
+    <small>Проверьте поле, дату и снимки. После отправки текст осмотра нельзя изменить.</small>
     <div className="inspect-row">
       <button className="inspect-btn inspect-primary" type="submit" disabled={!!busy}><Send size={17}/>
         {draft.pending || draft.server ? 'Повторить отправку' : 'Завершить и отправить'}</button>
