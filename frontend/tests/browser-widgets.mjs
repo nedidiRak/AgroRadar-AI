@@ -87,6 +87,9 @@ try {
       assert.ok(await page.locator('text[data-axis=temperature]').allTextContents().then(labels=>labels.includes('0°C')))
     }
   }
+  // The layout fixtures no longer need synthetic forecasts. Finish outstanding
+  // dashboard callbacks before navigating or closing a browser context.
+  await page.unrouteAll({behavior:"wait"})
   let future=false, writes=0
   await page.route('**/api/me/layouts',route=>{
     if(route.request().method()==='PUT'){ writes++;return route.continue() }
@@ -103,4 +106,4 @@ try {
   assert.deepEqual(errors,[])
   console.log('PASS chart at zero crossing, screenshot range, empty forecast and single point; damaged and future formats protected')
 } catch(error) {await page.screenshot({path:'browser-failure-widgets.png'});throw error}
-finally {await browser.close()}
+finally {await page.unrouteAll({behavior:"wait"}); await browser.close()}
